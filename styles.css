@@ -646,9 +646,106 @@ html { overflow-anchor: none; }
 .invite-mode .home-grid { margin-top: 0; }
 .invite-mode .home-grid .field-block { margin-top: 0; }
 
-/* Móvil: la respuesta va arriba y el ranking debajo. Así, cuando entra un jugador y el
-   ranking crece, no empuja hacia abajo el campo donde se escribe el año. */
-@media (max-width: 719px) {
-  .grid-two .player-action-card { order: -1; }
-  .players-card, .player-action-card { min-height: 0; }
+/* ── INTERFAZ COMPACTA ── */
+#app { max-width: 720px; padding-top: 12px; }
+.topbar { margin-bottom: 10px; align-items: center; }
+.logo { font-size: clamp(30px, 8vw, 44px); letter-spacing: 4px; }
+.logo-sub { display: none; }
+.pill { padding: 5px 10px; font-size: 10px; }
+.card { padding: 14px; margin-bottom: 10px; }
+.btn.small { font-size: 17px; padding: 9px 12px; min-height: 42px; letter-spacing: 1px; }
+.btn.wide { width: 100%; }
+.top-gap-sm { margin-top: 10px; }
+.link-btn {
+  background: none; border: none; padding: 8px 4px; color: var(--cyan); font-family: inherit; font-size: 12px;
+  text-decoration: underline; cursor: pointer; touch-action: manipulation;
+}
+
+/* Una línea por jugador */
+.players-card { min-height: 0; }
+.players-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
+.players-head h3 { margin: 0; font-family: 'Bebas Neue', cursive; font-size: 22px; letter-spacing: 2px; }
+.players-count-line { margin: 0; font-size: 11px; white-space: nowrap; }
+.player-row { justify-content: flex-start; gap: 8px; padding: 6px 0; min-height: 40px; flex-wrap: nowrap; }
+.player-row.is-me { padding: 6px 8px; }
+.player-row .rank-badge { width: 24px; height: 24px; flex: none; font-size: 12px; }
+.player-row .connected-dot { flex: none; margin-right: 0; }
+.connected-dot.off { background: var(--danger); box-shadow: none; opacity: .8; }
+.player-row .player-name { flex: 0 1 auto; min-width: 0; }
+.player-row .moderator-badge, .player-row .you-badge { flex: none; margin-left: 0; }
+.moderator-badge { padding: 0 4px; border: none; background: none; }
+.player-row .disconnected-text { flex: none; font-size: 10px; }
+.row-spacer { flex: 1 1 0; min-width: 0; }
+.round-extra { flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.round-extra b { color: var(--muted); }
+.round-extra.good b { color: var(--green); }
+.answered-badge { flex: none; margin-left: 0; }
+.player-row .score-box { flex: none; font-size: 26px; min-width: 26px; text-align: right; line-height: 1; }
+.player-action-btn { flex: none; }
+
+/* Partida */
+.game-strip {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 0 4px 8px; font-size: 12px; color: var(--muted);
+}
+.game-strip .game-code { font-family: 'Bebas Neue', cursive; font-size: 18px; letter-spacing: 2px; }
+.tie-tag { color: var(--gold); }
+.round-top { display: flex; align-items: center; gap: 12px; }
+.round-top .timer-ring { width: 64px; height: 64px; margin: 0; flex: none; }
+.round-top .timer-ring span { font-size: 34px; }
+.round-info { min-width: 0; }
+.round-info h3 { margin: 2px 0 0; font-family: 'Bebas Neue', cursive; font-size: 24px; letter-spacing: 1px; line-height: 1.05; }
+.round-info p { margin: 2px 0 0; color: var(--muted); font-size: 11px; }
+.answer-box { grid-template-columns: 1fr auto; margin-top: 12px; }
+.answer-box input { font-size: 22px; text-align: center; padding: 10px 12px; }
+.answer-status { margin-top: 8px; color: var(--muted); font-size: 12px; }
+.answer-status.sent { color: var(--green); font-size: 15px; }
+.round-card.is-revealed { border-color: rgba(255,230,0,.4); text-align: center; }
+.reveal-box { margin-top: 0; }
+.reveal-box .song-year { font-size: 72px; margin-top: 2px; text-shadow: 0 0 24px rgba(255,230,0,.35); }
+.reveal-box .song-title { font-size: 24px; margin-top: 4px; }
+.my-result { margin-top: 10px; padding: 8px 10px; border-radius: 12px; font-size: 14px; border: 1px solid var(--border); background: rgba(255,255,255,.04); }
+.my-result.good { color: var(--green); border-color: rgba(0,255,138,.35); background: rgba(0,255,138,.08); }
+.my-result.bad { color: var(--muted); }
+.game-foot { text-align: center; }
+.winner-card { padding: 18px 14px; }
+.winner-card h2 { font-size: clamp(44px, 12vw, 72px); margin: 4px 0; }
+.winner-card p { position: relative; margin: 0; color: var(--muted); }
+
+/* Moderador */
+.mod-primary { display: grid; gap: 8px; margin-top: 8px; }
+.mod-more { margin-top: 10px; }
+.mod-more summary, .config-summary { cursor: pointer; color: var(--cyan); font-size: 12px; padding: 6px 0; }
+.adjust-row { grid-template-columns: 1fr auto auto; align-items: center; padding: 6px 0; }
+.adjust-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.adjust-btn { width: 36px; height: 36px; }
+
+/* Reproductor del moderador */
+.song-dock { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; padding: 8px; border: 1px solid var(--border); border-radius: 14px; background: rgba(255,255,255,.035); }
+.song-dock[hidden] { display: none; }
+.song-dock-video { flex: none; width: 200px; height: 113px; border-radius: 10px; overflow: hidden; background: #000; }
+.song-dock-video iframe { display: block; width: 200px; height: 113px; border: 0; }
+.song-dock.has-error .song-dock-video { display: none; }
+.song-dock-side { min-width: 0; display: grid; gap: 4px; justify-items: start; }
+.song-dock-side p { margin: 0; }
+
+/* Sala de espera */
+.room-head { align-items: center; }
+.room-head-main { min-width: 0; }
+.room-head .room-code-value { display: block; font-size: 40px; line-height: 1; }
+.room-head p { margin: 2px 0 0; }
+.room-head .share-buttons { flex-direction: row; margin-top: 10px; }
+.qr-box { flex: none; margin-top: 0; min-height: 0; padding: 8px; }
+.waiting-card h3 { margin: 0; font-family: 'Bebas Neue', cursive; font-size: 24px; letter-spacing: 2px; }
+.waiting-card p { margin: 2px 0 0; }
+
+/* Portada */
+.my-room-row { grid-template-columns: auto 1fr auto; grid-template-rows: auto; padding: 8px 0; }
+.my-room-players { text-align: left; }
+.my-room-enter { grid-column: 3; }
+details.config-card > summary { list-style-position: inside; }
+.status-pills { flex-wrap: nowrap; }
+.qr-box:empty { display: none; }
+@media (max-width: 480px) {
+  .song-dock-video, .song-dock-video iframe { width: 160px; height: 90px; }
 }

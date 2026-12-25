@@ -27,14 +27,3 @@ export function segmentButton({ text, active, attrs = {} }) {
   Object.entries(attrs).forEach(([k, v]) => button.setAttribute(k, v));
   return button;
 }
-
-// Solo deja pasar enlaces http(s); cualquier otra cosa se convierte en '#'.
-export function safeHref(url = '') {
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return escapeHtml(url);
-    }
-  } catch {}
-  return '#';
-}
