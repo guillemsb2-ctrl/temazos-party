@@ -16,6 +16,9 @@ export function renderHome({ selectedMode, selectedGenres, lastRoom, inviteRoomC
   view.innerHTML = '';
   view.appendChild(tpl.content.cloneNode(true));
 
+  // Con un enlace de invitación solo se ve la sala a la que te invitan (ver `.invite-mode` en styles.css).
+  view.classList.toggle('invite-mode', Boolean(inviteRoomCode));
+
   if (inviteRoomCode) {
     const banner = document.getElementById('invite-banner');
     banner.style.display = '';

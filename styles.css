@@ -633,3 +633,15 @@ input, select, textarea,
   font-size: 16px;
 }
 html { overflow-anchor: none; }
+
+/* Enlace de invitación: solo nombre y botón de unirse a la sala compartida */
+.invite-mode #btn-create-room,
+.invite-mode #quick-room-slot,
+.invite-mode #my-rooms-section,
+.invite-mode .config-card,
+.invite-mode .hero-card .card-head,
+.invite-mode .home-grid .field-block:nth-child(2) {
+  display: none !important;
+}
+.invite-mode .home-grid { margin-top: 0; }
+.invite-mode .home-grid .field-block { margin-top: 0; }

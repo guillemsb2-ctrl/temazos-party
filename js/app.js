@@ -476,6 +476,13 @@ async function handleJoinRoom() {
     connectToRoom(roomCode);
   } catch (err) {
     console.error(err);
+    // Si la sala del enlace ya no existe o está cerrada, se vuelve a la portada normal
+    // para que la persona no se quede atascada en una invitación que no sirve.
+    if (getRequestedRoomCode() && /Sala no encontrada|sala está cerrada/i.test(err?.message || '')) {
+      history.replaceState({}, '', window.location.pathname);
+      renderHomeView();
+      loadMyRooms();
+    }
     showToast(friendlyError(err, 'Error al unirse'));
   } finally {
     state.joining = false;
