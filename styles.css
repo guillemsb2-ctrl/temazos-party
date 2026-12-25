@@ -664,7 +664,7 @@ html { overflow-anchor: none; }
 /* Una línea por jugador */
 .players-card { min-height: 0; }
 .players-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
-.players-head h3 { margin: 0; font-family: 'Bebas Neue', cursive; font-size: 22px; letter-spacing: 2px; }
+.players-head h3 { margin: 0; font-family: 'Space Mono', monospace; font-weight: 700; font-size: 16px; letter-spacing: 0; }
 .players-count-line { margin: 0; font-size: 11px; white-space: nowrap; }
 .player-row { justify-content: flex-start; gap: 8px; padding: 6px 0; min-height: 40px; flex-wrap: nowrap; }
 .player-row.is-me { padding: 6px 8px; }
