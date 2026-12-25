@@ -81,4 +81,26 @@ const update = withAuthRetry(fbUpdate);
 const get = withAuthRetry(fbGet);
 const remove = withAuthRetry(fbRemove);
 
+// Diferencia entre el reloj de este dispositivo y el de Firebase, para que la cuenta
+// atrás sea la misma en todos los móviles aunque tengan la hora distinta.
+let serverTimeOffset = 0;
+onValue(ref(db, '.info/serverTimeOffset'), (snap) => {
+  serverTimeOffset = Number(snap.val()) || 0;
+});
+
+export function serverNow() {
+  return Date.now() + serverTimeOffset;
+}
+
+// Avisa cada vez que se recupera la conexión con Firebase (por ejemplo al volver de segundo plano).
+const reconnectListeners = new Set();
+onValue(ref(db, '.info/connected'), (snap) => {
+  if (snap.val() === true) reconnectListeners.forEach((listener) => listener());
+});
+
+export function onReconnect(listener) {
+  reconnectListeners.add(listener);
+  return () => reconnectListeners.delete(listener);
+}
+
 export { auth, db, ref, onValue, set, update, get, remove, runTransaction, serverTimestamp, onDisconnect };

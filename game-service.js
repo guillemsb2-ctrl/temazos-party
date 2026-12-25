@@ -1,4 +1,4 @@
-import { db, ref, update, get } from './firebase-client.js';
+import { db, ref, update, get, serverNow } from './firebase-client.js';
 import { ROOM_TIMER_SECONDS, MODES, calculatePoints, sortPlayers } from './utils.js';
 import { getSongsByGenres } from './songs-data.js';
 
@@ -72,7 +72,7 @@ export async function startTimer(roomCode, room) {
   const round = room?.currentRound || {};
   if (!round.songId) throw new Error('Primero crea una ronda');
   if (room?.meta?.status !== 'round_ready') throw new Error('La ronda no está lista');
-  const now = Date.now();
+  const now = serverNow();
   await update(ref(db), {
     [`rooms/${roomCode}/meta/status`]: 'round_timer_running',
     [`rooms/${roomCode}/currentRound/phase`]: 'round_timer_running',
@@ -137,6 +137,8 @@ export async function revealRound(roomCode) {
   const roomSnap = await get(ref(db, `rooms/${roomCode}`));
   const room = roomSnap.val();
   if (!room) throw new Error('Sala no encontrada');
+  // Ya revelada (doble toque): no se vuelven a sumar los puntos.
+  if (['round_revealed', 'match_finished'].includes(room?.meta?.status)) return;
   const results = buildRoundResults(room);
   const patch = {
     [`rooms/${roomCode}/meta/status`]: 'round_revealed',
@@ -188,7 +190,8 @@ export async function nextRoundStep(roomCode) {
   const roomSnap = await get(ref(db, `rooms/${roomCode}`));
   const room = roomSnap.val();
   if (!room) throw new Error('Sala no encontrada');
-  if (room?.meta?.status === 'match_finished') return;
+  // Solo avanza desde una ronda revelada, para que un doble toque no se salte una canción.
+  if (room?.meta?.status !== 'round_revealed') return;
   const song = await pickUnusedSong(room);
   const nextRoundNumber = Number(room?.currentRound?.roundNumber || 0) + 1;
   await update(ref(db), {

@@ -1,4 +1,4 @@
-import { ensureAnonymousAuth, refreshAuth, isPermissionDenied, db, ref, get, update } from './firebase-client.js';
+import { ensureAnonymousAuth, refreshAuth, isPermissionDenied, serverNow, onReconnect, db, ref, get, update } from './firebase-client.js';
 import { renderHome, renderMyRooms, renderLobby, renderGame, patchKeeping, showToast, setAuthPill } from './ui.js';
 import { renderConfigView } from './config-view.js';
 import { GENRE_META } from './songs-data.js';
@@ -22,6 +22,7 @@ const state = {
   currentView: null,
   joining: false,
   authPromise: null,
+  busy: false,
   lobbyPinnedPhase: null,
   renderTimer: null,
 };
@@ -30,6 +31,12 @@ const AUTH_ATTEMPTS = 3;
 
 async function boot() {
   bindVisibilityLeave();
+  // Al recuperar la conexión, el jugador vuelve a marcarse como conectado.
+  onReconnect(() => {
+    if (state.roomCode && state.playerId && state.room?.players?.[state.playerId]) {
+      markPresence(state.roomCode, state.playerId);
+    }
+  });
   // La portada se pinta ya, sin esperar a Firebase, para que nunca quede la pantalla vacía.
   renderHomeView();
   if (await connectAuth()) {
@@ -244,9 +251,18 @@ function bindLobbyEvents() {
     }));
   });
 
-  document.getElementById('btn-start-match')?.addEventListener('click', async () => runSafe(async () => {
+  document.getElementById('btn-resume-match')?.addEventListener('click', () => {
+    state.lobbyPinnedPhase = null;
+    showGameView();
+  });
+
+  document.getElementById('btn-start-match')?.addEventListener('click', async () => runOnce(async () => {
     await syncPlaylistsToRoom(state.roomCode);
     state.lobbyPinnedPhase = null;
+    // Si la partida anterior terminó, se empieza de cero en vez de heredar los puntos.
+    if (state.room?.meta?.status === 'match_finished') {
+      await resetScores(state.roomCode, state.room?.players || {});
+    }
     await startMatch(state.roomCode);
     showToast('Partida iniciada');
     showGameView();
@@ -256,7 +272,7 @@ function bindLobbyEvents() {
     showConfigView();
   });
 
-  document.getElementById('btn-reset-match')?.addEventListener('click', async () => runSafe(async () => {
+  document.getElementById('btn-reset-match')?.addEventListener('click', async () => runOnce(async () => {
     await resetScores(state.roomCode, state.room?.players || {});
     showToast('Sala reiniciada');
   }));
@@ -362,6 +378,7 @@ function showGameView() {
   if (!state.room) return;
   renderView('game', paintGameView);
   watchTimer(state.room);
+  lockAnswerIfTimeUp();
 }
 
 function paintGameView() {
@@ -420,30 +437,30 @@ function bindGameEvents() {
 
   if (!isModerator()) return;
 
-  document.getElementById('btn-start-match')?.addEventListener('click', async () => runSafe(async () => {
+  document.getElementById('btn-start-match')?.addEventListener('click', async () => runOnce(async () => {
     await startMatch(state.roomCode);
     showToast('Partida iniciada');
   }));
-  document.getElementById('btn-new-round')?.addEventListener('click', async () => runSafe(async () => {
+  document.getElementById('btn-new-round')?.addEventListener('click', async () => runOnce(async () => {
     await createNextRound(state.roomCode);
     clearGuessInput();
     showToast('Nueva ronda lista');
   }));
   document.getElementById('btn-open-song')?.addEventListener('click', () => openSongLink());
-  document.getElementById('btn-start-timer')?.addEventListener('click', async () => runSafe(async () => {
+  document.getElementById('btn-start-timer')?.addEventListener('click', async () => runOnce(async () => {
     await startTimer(state.roomCode, state.room);
     showToast('Temporizador en marcha');
   }));
-  document.getElementById('btn-reveal-round')?.addEventListener('click', async () => runSafe(async () => {
+  document.getElementById('btn-reveal-round')?.addEventListener('click', async () => runOnce(async () => {
     await revealRound(state.roomCode);
     showToast('Ronda revelada');
   }));
-  document.getElementById('btn-next-round')?.addEventListener('click', async () => runSafe(async () => {
+  document.getElementById('btn-next-round')?.addEventListener('click', async () => runOnce(async () => {
     await nextRoundStep(state.roomCode);
     clearGuessInput();
     showToast('Lista para la siguiente ronda');
   }));
-  document.getElementById('btn-reset-match')?.addEventListener('click', async () => runSafe(async () => {
+  document.getElementById('btn-reset-match')?.addEventListener('click', async () => runOnce(async () => {
     await resetScores(state.roomCode, state.room?.players || {});
     showToast('Sala reiniciada');
   }));
@@ -645,6 +662,7 @@ function watchTimer(room) {
     if (display) display.textContent = String(state.remainingSeconds);
     if (state.remainingSeconds <= 0) {
       clearInterval(state.timerTick);
+      lockAnswerIfTimeUp();
       if (isModerator()) {
         forceTimeUp(state.roomCode, state.room).catch((error) => console.warn('forceTimeUp failed:', error?.message));
       }
@@ -655,6 +673,7 @@ function watchTimer(room) {
 async function handleSubmitGuess() {
   const input = document.getElementById('guess-input');
   const guessYear = Number(input?.value);
+  if (isTimeUpLocally()) return showToast('Se acabó el tiempo');
   if (!Number.isInteger(guessYear) || guessYear < 1900 || guessYear > 2099) return showToast('Escribe un año entre 1900 y 2099');
   await runSafe(async () => {
     await submitGuess(state.roomCode, state.playerId, guessYear, state.room);
@@ -729,7 +748,7 @@ function isModerator() {
 function computeRemainingSeconds(room) {
   const timer = room?.currentRound?.timer || {};
   if (!timer.endsAt) return 35;
-  return clamp(Math.ceil((timer.endsAt - Date.now()) / 1000), 0, timer.duration || 35);
+  return clamp(Math.ceil((timer.endsAt - serverNow()) / 1000), 0, timer.duration || 35);
 }
 
 function sanitizeName(name) {
@@ -769,6 +788,33 @@ function autoJoinFromUrl() {
 function clearGuessInput() {
   const input = document.getElementById('guess-input');
   if (input) input.value = '';
+}
+
+// Como runSafe, pero ignora los toques repetidos mientras la acción anterior sigue en marcha.
+async function runOnce(fn) {
+  if (state.busy) return;
+  state.busy = true;
+  try {
+    await runSafe(fn);
+  } finally {
+    state.busy = false;
+  }
+}
+
+// El tiempo se acabó en este móvil pero el moderador aún no lo ha cerrado
+// (por ejemplo, tiene el móvil en segundo plano): se bloquea la respuesta aquí.
+function isTimeUpLocally() {
+  return state.room?.meta?.status === 'round_timer_running' && computeRemainingSeconds(state.room) <= 0;
+}
+
+function lockAnswerIfTimeUp() {
+  if (!isTimeUpLocally()) return;
+  const input = document.getElementById('guess-input');
+  const button = document.getElementById('btn-submit-guess');
+  const hint = document.getElementById('timer-hint');
+  if (input) { input.disabled = true; input.blur(); }
+  if (button) button.disabled = true;
+  if (hint) hint.textContent = 'Tiempo agotado. Esperando al moderador.';
 }
 
 async function runSafe(fn) {
