@@ -147,9 +147,9 @@ export async function joinRoom({ roomCode, authUid, playerName }) {
 export async function markPresence(roomCode, playerId) {
   const playerRef = ref(db, `rooms/${roomCode}/players/${playerId}`);
   try {
+    // Primero el aviso de desconexión, para que nunca quede "conectado" si se corta justo después.
+    await onDisconnect(playerRef).update({ connected: false, lastSeen: serverTimestamp() });
     await update(playerRef, { connected: true, lastSeen: serverTimestamp() });
-    const disconnectRef = onDisconnect(playerRef);
-    await disconnectRef.update({ connected: false, lastSeen: serverTimestamp() });
   } catch (err) {
     console.warn('markPresence failed:', err?.message);
   }

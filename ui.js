@@ -179,7 +179,9 @@ export function renderLobby({ room, currentPlayerId, isModerator }) {
         <h3>Acciones</h3>
       </div>
       <div class="button-grid moderator-buttons">
-        <button class="btn primary" id="btn-start-match">🎮 Iniciar partida</button>
+        ${['round_ready', 'round_timer_running', 'round_time_up', 'round_revealed'].includes(meta.status)
+          ? '<button class="btn primary" id="btn-resume-match">▶️ Volver a la partida</button>'
+          : '<button class="btn primary" id="btn-start-match">🎮 Iniciar partida</button>'}
         <button class="btn secondary" id="btn-go-config">⚙️ Configuración</button>
         <button class="btn secondary" id="btn-reset-match">🔄 Nueva partida</button>
         <button class="btn danger" id="btn-close-room">🚪 Cerrar sala</button>
