@@ -1,14 +1,55 @@
 {
   "rules": {
-    "rooms": {
-      ".read": "auth != null",
-      "$room": {
-        ".write": "auth != null"
-      }
-    },
+    ".read": false,
+    ".write": false,
     "globalSongs": {
       ".read": "auth != null",
-      ".write": "auth != null"
+      ".write": false,
+      "$song": {
+        ".validate": "newData.hasChildren(['id','title','url','year']) && newData.child('id').isString() && newData.child('id').val().length <= 100 && newData.child('title').isString() && newData.child('title').val().length <= 300 && newData.child('url').isString() && newData.child('url').val().length <= 500 && newData.child('year').isNumber() && newData.child('year').val() >= 1800 && newData.child('year').val() <= 2200"
+      }
+    },
+    "rooms": {
+      ".read": false,
+      ".write": false,
+      "$room": {
+        ".read": "auth != null",
+        ".write": "auth != null && !data.exists() && newData.exists()",
+        "meta": {
+          ".write": "(auth != null && data.exists() && (data.child('moderatorId').val() == auth.uid || data.child('createdBy').val() == auth.uid || (data.hasChild('moderatorId') && root.child('rooms').child($room).child('players').child(data.child('moderatorId').val()).child('authUid').val() == auth.uid) || (data.hasChild('createdBy') && root.child('rooms').child($room).child('players').child(data.child('createdBy').val()).child('authUid').val() == auth.uid))) && newData.exists()",
+          ".validate": "newData.hasChildren(['code','createdAt','status']) && newData.child('code').val() == $room"
+        },
+        "players": {
+          "$player": {
+            ".write": "auth != null && ((data.exists() && data.child('authUid').val() == auth.uid) || (newData.exists() && newData.child('authUid').val() == auth.uid) || (auth != null && root.child('rooms').child($room).child('meta').exists() && (root.child('rooms').child($room).child('meta').child('moderatorId').val() == auth.uid || root.child('rooms').child($room).child('meta').child('createdBy').val() == auth.uid || (root.child('rooms').child($room).child('meta').hasChild('moderatorId') && root.child('rooms').child($room).child('players').child(root.child('rooms').child($room).child('meta').child('moderatorId').val()).child('authUid').val() == auth.uid) || (root.child('rooms').child($room).child('meta').hasChild('createdBy') && root.child('rooms').child($room).child('players').child(root.child('rooms').child($room).child('meta').child('createdBy').val()).child('authUid').val() == auth.uid))))",
+            ".validate": "newData.hasChildren(['authUid','id','name']) && newData.child('authUid').isString() && newData.child('authUid').val().length <= 128 && newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('name').val().length <= 60 && (!data.exists() || newData.child('authUid').val() == data.child('authUid').val()) && (data.exists() || newData.child('isModerator').val() != true || newData.parent().parent().child('meta').child('moderatorId').val() == $player || newData.parent().parent().child('meta').child('createdBy').val() == $player || root.child('rooms').child($room).child('meta').child('moderatorId').val() == $player || root.child('rooms').child($room).child('meta').child('createdBy').val() == $player) && (!data.exists() || newData.child('isModerator').val() == data.child('isModerator').val() || (auth != null && root.child('rooms').child($room).child('meta').exists() && (root.child('rooms').child($room).child('meta').child('moderatorId').val() == auth.uid || root.child('rooms').child($room).child('meta').child('createdBy').val() == auth.uid || (root.child('rooms').child($room).child('meta').hasChild('moderatorId') && root.child('rooms').child($room).child('players').child(root.child('rooms').child($room).child('meta').child('moderatorId').val()).child('authUid').val() == auth.uid) || (root.child('rooms').child($room).child('meta').hasChild('createdBy') && root.child('rooms').child($room).child('players').child(root.child('rooms').child($room).child('meta').child('createdBy').val()).child('authUid').val() == auth.uid)))) && ((!data.exists() && (!newData.hasChild('score') || newData.child('score').val() == 0)) || (data.exists() && newData.child('score').val() == data.child('score').val()) || (auth != null && root.child('rooms').child($room).child('meta').exists() && (root.child('rooms').child($room).child('meta').child('moderatorId').val() == auth.uid || root.child('rooms').child($room).child('meta').child('createdBy').val() == auth.uid || (root.child('rooms').child($room).child('meta').hasChild('moderatorId') && root.child('rooms').child($room).child('players').child(root.child('rooms').child($room).child('meta').child('moderatorId').val()).child('authUid').val() == auth.uid) || (root.child('rooms').child($room).child('meta').hasChild('createdBy') && root.child('rooms').child($room).child('players').child(root.child('rooms').child($room).child('meta').child('createdBy').val()).child('authUid').val() == auth.uid))))"
+          }
+        },
+        "currentRound": {
+          ".write": "(auth != null && root.child('rooms').child($room).child('meta').exists() && (root.child('rooms').child($room).child('meta').child('moderatorId').val() == auth.uid || root.child('rooms').child($room).child('meta').child('createdBy').val() == auth.uid || (root.child('rooms').child($room).child('meta').hasChild('moderatorId') && root.child('rooms').child($room).child('players').child(root.child('rooms').child($room).child('meta').child('moderatorId').val()).child('authUid').val() == auth.uid) || (root.child('rooms').child($room).child('meta').hasChild('createdBy') && root.child('rooms').child($room).child('players').child(root.child('rooms').child($room).child('meta').child('createdBy').val()).child('authUid').val() == auth.uid))) && newData.exists()",
+          "answers": {
+            "$player": {
+              ".write": "auth != null && root.child('rooms').child($room).child('players').child($player).child('authUid').val() == auth.uid && newData.exists()",
+              ".validate": "newData.hasChild('guessYear') && newData.child('guessYear').isNumber() && newData.child('guessYear').val() >= 1800 && newData.child('guessYear').val() <= 2200"
+            }
+          }
+        },
+        "customSongs": {
+          "$song": {
+            ".write": "(auth != null && root.child('rooms').child($room).child('meta').exists() && (root.child('rooms').child($room).child('meta').child('moderatorId').val() == auth.uid || root.child('rooms').child($room).child('meta').child('createdBy').val() == auth.uid || (root.child('rooms').child($room).child('meta').hasChild('moderatorId') && root.child('rooms').child($room).child('players').child(root.child('rooms').child($room).child('meta').child('moderatorId').val()).child('authUid').val() == auth.uid) || (root.child('rooms').child($room).child('meta').hasChild('createdBy') && root.child('rooms').child($room).child('players').child(root.child('rooms').child($room).child('meta').child('createdBy').val()).child('authUid').val() == auth.uid)))",
+            ".validate": "newData.hasChildren(['id','title','url','year']) && newData.child('id').isString() && newData.child('id').val().length <= 100 && newData.child('title').isString() && newData.child('title').val().length <= 300 && newData.child('url').isString() && newData.child('url').val().length <= 500 && newData.child('year').isNumber() && newData.child('year').val() >= 1800 && newData.child('year').val() <= 2200"
+          }
+        },
+        "usedSongIds": {
+          ".write": "(auth != null && root.child('rooms').child($room).child('meta').exists() && (root.child('rooms').child($room).child('meta').child('moderatorId').val() == auth.uid || root.child('rooms').child($room).child('meta').child('createdBy').val() == auth.uid || (root.child('rooms').child($room).child('meta').hasChild('moderatorId') && root.child('rooms').child($room).child('players').child(root.child('rooms').child($room).child('meta').child('moderatorId').val()).child('authUid').val() == auth.uid) || (root.child('rooms').child($room).child('meta').hasChild('createdBy') && root.child('rooms').child($room).child('players').child(root.child('rooms').child($room).child('meta').child('createdBy').val()).child('authUid').val() == auth.uid))) && newData.exists()"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+    "$other": {
+      ".validate": false
     }
   }
 }

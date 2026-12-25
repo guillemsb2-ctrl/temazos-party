@@ -53,7 +53,7 @@ export function renderHome({ selectedMode, selectedGenres, lastRoom, inviteRoomC
 
   const quick = document.getElementById('quick-room-slot');
   if (lastRoom?.roomCode) {
-    quick.innerHTML = `<div class="quick-room">Última sala: <strong>${lastRoom.roomCode}</strong> · ${lastRoom.playerName || ''}<br><button class="btn secondary" id="btn-last-room" style="margin-top:10px">Rellenar última sala</button></div>`;
+    quick.innerHTML = `<div class="quick-room">Última sala: <strong>${escapeHtml(lastRoom.roomCode)}</strong> · ${escapeHtml(lastRoom.playerName || '')}<br><button class="btn secondary" id="btn-last-room" style="margin-top:10px">Rellenar última sala</button></div>`;
   }
 
   renderMyRooms(myRooms || []);

@@ -1,5 +1,7 @@
-import { db, ref, set, update, get, onValue, remove, onDisconnect, serverTimestamp } from './firebase-client.js';
+import { db, ref, set, update, get, onValue, remove, onDisconnect, serverTimestamp, isPermissionDenied } from './firebase-client.js';
 import { MODES, randomCode, uid, roomShareUrl, ensureUniqueName, writeStorage, readStorage } from './utils.js';
+
+export const USED_SONGS_RESET_KEY = '_reset';
 
 export function subscribeRoom(roomCode, callback, onError) {
   const roomRef = ref(db, `rooms/${roomCode}`);
@@ -31,6 +33,8 @@ export async function createRoom({ playerName, ownerUid, selectedMode, activeGen
   const mode = MODES[selectedMode] || MODES.bala;
   const payload = {
     meta: {
+      // Las reglas de Firebase exigen `code` igual al código de la sala.
+      code: roomCode,
       roomCode,
       createdAt: Date.now(),
       createdBy: ownerUid,
@@ -86,7 +90,18 @@ export async function joinRoom({ roomCode, authUid, playerName }) {
   let playerId = saved?.playerId;
   const playersMap = room.players || {};
 
-  if (playerId && playersMap[playerId]) {
+  // Salas creadas antes de que las reglas exigieran `meta.code`: su creador lo añade al volver.
+  if (!room?.meta?.code && room?.meta?.createdBy === authUid) {
+    try {
+      await update(ref(db, `rooms/${roomCode}/meta`), { code: roomCode });
+    } catch (err) {
+      console.warn('meta.code repair failed:', err?.message);
+    }
+  }
+
+  // Las reglas no dejan cambiar el authUid de un jugador: si la sesión de este móvil
+  // es otra, entra como jugador nuevo en vez de fallar con "permission denied".
+  if (playerId && playersMap[playerId] && playersMap[playerId].authUid === authUid) {
     const finalName = ensureUniqueName(playerName, playersMap, playerId);
     await update(ref(db, `rooms/${roomCode}/players/${playerId}`), {
       name: finalName,
@@ -100,7 +115,15 @@ export async function joinRoom({ roomCode, authUid, playerName }) {
 
   playerId = uid('player');
   const finalName = ensureUniqueName(playerName, playersMap, null);
-  const isModerator = Boolean(saved?.moderatorToken && saved.moderatorToken === room?.meta?.moderatorToken);
+  // Solo el creador (misma sesión) puede recuperar el puesto de moderador según las reglas.
+  const isModerator = Boolean(
+    saved?.moderatorToken && saved.moderatorToken === room?.meta?.moderatorToken && room?.meta?.createdBy === authUid
+  );
+
+  // Primero se apunta como moderador en la sala: las reglas lo comprueban al crear el jugador.
+  if (isModerator) {
+    await update(ref(db, `rooms/${roomCode}/meta`), { moderatorId: playerId });
+  }
 
   await set(ref(db, `rooms/${roomCode}/players/${playerId}`), {
     id: playerId,
@@ -111,10 +134,6 @@ export async function joinRoom({ roomCode, authUid, playerName }) {
     connected: true,
     isModerator,
   });
-
-  if (isModerator) {
-    await update(ref(db, `rooms/${roomCode}/meta`), { moderatorId: playerId });
-  }
 
   writeStorage(`temazos.identity.${roomCode}`, {
     playerId,
@@ -133,6 +152,15 @@ export async function markPresence(roomCode, playerId) {
     await disconnectRef.update({ connected: false, lastSeen: serverTimestamp() });
   } catch (err) {
     console.warn('markPresence failed:', err?.message);
+  }
+}
+
+// Anula el aviso de desconexión para que no vuelva a crear al jugador cuando ya no está en la sala.
+export async function cancelPresence(roomCode, playerId) {
+  try {
+    await onDisconnect(ref(db, `rooms/${roomCode}/players/${playerId}`)).cancel();
+  } catch (err) {
+    console.warn('cancelPresence failed:', err?.message);
   }
 }
 
@@ -180,7 +208,8 @@ export async function resetScores(roomCode, playersMap = {}) {
     answers: {},
     results: {},
   };
-  patch[`rooms/${roomCode}/usedSongIds`] = {};
+  // Las reglas no dejan borrar `usedSongIds`, así que se sustituye por una marca.
+  patch[`rooms/${roomCode}/usedSongIds`] = { [USED_SONGS_RESET_KEY]: true };
   await update(ref(db), patch);
 }
 
@@ -188,8 +217,21 @@ export async function closeRoom(roomCode) {
   await update(ref(db, `rooms/${roomCode}/meta`), { closed: true, status: 'match_finished' });
 }
 
+// Borra la sala. Si las reglas de Firebase no permiten borrarla, la deja cerrada.
+// Devuelve 'deleted' o 'closed'.
 export async function destroyRoom(roomCode) {
-  await remove(ref(db, `rooms/${roomCode}`));
+  try {
+    await remove(ref(db, `rooms/${roomCode}`));
+    return 'deleted';
+  } catch (err) {
+    if (!isPermissionDenied(err)) throw err;
+  }
+  try {
+    await closeRoom(roomCode);
+  } catch (err) {
+    console.warn('closeRoom failed:', err?.message);
+  }
+  return 'closed';
 }
 
 export async function addCustomSong({ url, title, year, genre }) {

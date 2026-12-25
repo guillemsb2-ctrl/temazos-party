@@ -1,9 +1,9 @@
-import { ensureAnonymousAuth, refreshAuth, isPermissionDenied, db, ref, get, set } from './firebase-client.js';
+import { ensureAnonymousAuth, refreshAuth, isPermissionDenied, db, ref, get, update } from './firebase-client.js';
 import { renderHome, renderMyRooms, renderLobby, renderGame, patchKeeping, showToast, setAuthPill } from './ui.js';
 import { renderConfigView } from './config-view.js';
 import { GENRE_META } from './songs-data.js';
 import { MODES, safeUpperRoom, readStorage, writeStorage, roomShareUrl, clamp, friendlyError } from './utils.js';
-import { createRoom, joinRoom, subscribeRoom, markPresence, leaveRoom, updateRoomSettings, resetScores, closeRoom, destroyRoom, removePlayer, renamePlayer } from './room-service.js';
+import { createRoom, joinRoom, subscribeRoom, markPresence, cancelPresence, leaveRoom, updateRoomSettings, resetScores, closeRoom, destroyRoom, removePlayer, renamePlayer } from './room-service.js';
 import { startMatch, createNextRound, startTimer, submitGuess, revealRound, nextRoundStep, adjustRoundPoints, forceTimeUp } from './game-service.js';
 import { loadSavedPlaylists, parsePlaylistText, renderPlaylistEditor } from './playlist-editor.js';
 import { renderPromptBuilder } from './prompt-builder.js';
@@ -22,6 +22,7 @@ const state = {
   currentView: null,
   joining: false,
   authPromise: null,
+  lobbyPinnedPhase: null,
   renderTimer: null,
 };
 
@@ -202,11 +203,12 @@ async function loadMyRooms() {
       const code = btn.dataset.deleteRoom;
       if (!code) return;
       if (!confirm('¿Seguro que quieres borrar esta sala? Esta acción no se puede deshacer.')) return;
-      await destroyRoom(code);
+      const outcome = await destroyRoom(code);
       const myRoomCodes = readStorage('temazos.myRooms', []);
       writeStorage('temazos.myRooms', myRoomCodes.filter((c) => c !== code));
-      showToast('Sala borrada');
-      loadMyRooms();
+      showToast(outcome === 'deleted' ? 'Sala borrada' : 'Sala cerrada y quitada de tu lista');
+      btn.closest('.my-room-row')?.remove();
+      if (!document.querySelector('.my-room-row')) renderMyRooms([]);
     }));
   });
 }
@@ -244,6 +246,7 @@ function bindLobbyEvents() {
 
   document.getElementById('btn-start-match')?.addEventListener('click', async () => runSafe(async () => {
     await syncPlaylistsToRoom(state.roomCode);
+    state.lobbyPinnedPhase = null;
     await startMatch(state.roomCode);
     showToast('Partida iniciada');
     showGameView();
@@ -266,11 +269,11 @@ function bindLobbyEvents() {
   document.getElementById('btn-destroy-room')?.addEventListener('click', async () => runSafe(async () => {
     if (!confirm('¿Seguro que quieres borrar esta sala? Esta acción no se puede deshacer.')) return;
     const code = state.roomCode;
-    await destroyRoom(code);
+    const outcome = await destroyRoom(code);
     const myRoomCodes = readStorage('temazos.myRooms', []);
     writeStorage('temazos.myRooms', myRoomCodes.filter((c) => c !== code));
-    showToast('Sala borrada');
     exitRoom();
+    showToast(outcome === 'deleted' ? 'Sala borrada' : 'Sala cerrada y quitada de tu lista');
   }));
 }
 
@@ -323,13 +326,14 @@ async function syncPlaylistsToRoom(roomCode) {
     for (const song of valid) {
       // Deduplicate by URL: same URL across genres = same song, keep first occurrence
       const trimmedUrl = (song.url || '').trim();
-      if (!trimmedUrl || seenUrls.has(trimmedUrl)) continue;
+      // Límites de las reglas: URL hasta 500 caracteres y título hasta 300.
+      if (!trimmedUrl || trimmedUrl.length > 500 || seenUrls.has(trimmedUrl)) continue;
       seenUrls.add(trimmedUrl);
       const songKey = importSongKey(genreKey, trimmedUrl);
       songs[songKey] = {
         id: songKey,
         url: trimmedUrl,
-        title: (song.title || '').trim(),
+        title: (song.title || '').trim().slice(0, 300),
         year: Number(song.year),
         genre: genreKey,
         addedAt: Date.now(),
@@ -337,7 +341,19 @@ async function syncPlaylistsToRoom(roomCode) {
     }
   }
 
-  await set(ref(db, `rooms/${roomCode}/customSongs`), Object.keys(songs).length ? songs : null);
+  // Las reglas de Firebase solo dejan escribir canción a canción, no la lista entera.
+  const snap = await get(ref(db, `rooms/${roomCode}/customSongs`));
+  const existing = snap.val() || {};
+  const patch = {};
+  Object.keys(existing).forEach((songKey) => {
+    if (!songs[songKey]) patch[`rooms/${roomCode}/customSongs/${songKey}`] = null;
+  });
+  Object.entries(songs).forEach(([songKey, song]) => {
+    const old = existing[songKey];
+    if (old && old.url === song.url && old.title === song.title && old.year === song.year && old.genre === song.genre) return;
+    patch[`rooms/${roomCode}/customSongs/${songKey}`] = song;
+  });
+  if (Object.keys(patch).length) await update(ref(db), patch);
 }
 
 /* ── VIEW: GAME ── */
@@ -393,8 +409,13 @@ function bindGameEvents() {
   const guessInput = document.getElementById('guess-input');
   if (guessInput) guessInput.onkeydown = (e) => { if (e.key === 'Enter') handleSubmitGuess(); };
 
-  document.getElementById('btn-back-lobby')?.addEventListener('click', () => showLobbyView());
-  document.getElementById('btn-back-lobby-mod')?.addEventListener('click', () => showLobbyView());
+  // El lobby se queda a la vista hasta que cambie la fase de la partida.
+  const backToLobby = () => {
+    state.lobbyPinnedPhase = `${state.room?.meta?.status || 'lobby'}:${state.room?.currentRound?.roundNumber || 0}`;
+    showLobbyView();
+  };
+  document.getElementById('btn-back-lobby')?.addEventListener('click', backToLobby);
+  document.getElementById('btn-back-lobby-mod')?.addEventListener('click', backToLobby);
   document.getElementById('btn-open-song-player')?.addEventListener('click', () => openSongLink());
 
   if (!isModerator()) return;
@@ -506,6 +527,7 @@ function exitRoom() {
   state.roomCode = null;
   state.playerId = null;
   state.moderatorToken = null;
+  state.lobbyPinnedPhase = null;
   history.replaceState({}, '', window.location.pathname);
   renderHomeView();
   loadMyRooms();
@@ -554,7 +576,16 @@ function connectToRoom(roomCode, resubscribes = 0) {
       state.moderatorToken = saved?.moderatorToken || null;
     }
 
-    if (state.playerId && !presenceMarked) {
+    // Expulsado por el moderador: sale a la portada. Si se quedara, su móvil
+    // volvería a escribir en la sala y aparecería un jugador fantasma sin nombre.
+    if (state.playerId && presenceMarked && !room.players?.[state.playerId]) {
+      cancelPresence(roomCode, state.playerId);
+      showToast('El moderador te ha sacado de la sala');
+      exitRoom();
+      return;
+    }
+
+    if (state.playerId && !presenceMarked && room.players?.[state.playerId]) {
       presenceMarked = true;
       markPresence(roomCode, state.playerId);
     }
@@ -573,7 +604,10 @@ function connectToRoom(roomCode, resubscribes = 0) {
         return;
       }
 
-      if (isGameActive) {
+      const phaseKey = `${status}:${room?.currentRound?.roundNumber || 0}`;
+      if (state.lobbyPinnedPhase && state.lobbyPinnedPhase !== phaseKey) state.lobbyPinnedPhase = null;
+
+      if (isGameActive && !state.lobbyPinnedPhase) {
         showGameView();
       } else {
         showLobbyView();
@@ -605,14 +639,14 @@ function watchTimer(room) {
   const timer = room?.currentRound?.timer || {};
   state.remainingSeconds = computeRemainingSeconds(room);
   if (meta.status !== 'round_timer_running' || !timer.endsAt) return;
-  state.timerTick = setInterval(async () => {
+  state.timerTick = setInterval(() => {
     state.remainingSeconds = computeRemainingSeconds(state.room);
     const display = document.getElementById('timer-display');
     if (display) display.textContent = String(state.remainingSeconds);
     if (state.remainingSeconds <= 0) {
       clearInterval(state.timerTick);
       if (isModerator()) {
-        await forceTimeUp(state.roomCode, state.room);
+        forceTimeUp(state.roomCode, state.room).catch((error) => console.warn('forceTimeUp failed:', error?.message));
       }
     }
   }, 500);
@@ -620,8 +654,8 @@ function watchTimer(room) {
 
 async function handleSubmitGuess() {
   const input = document.getElementById('guess-input');
-  const guessYear = Number(input.value);
-  if (!guessYear) return showToast('Escribe un año válido');
+  const guessYear = Number(input?.value);
+  if (!Number.isInteger(guessYear) || guessYear < 1900 || guessYear > 2099) return showToast('Escribe un año entre 1900 y 2099');
   await runSafe(async () => {
     await submitGuess(state.roomCode, state.playerId, guessYear, state.room);
     showToast('Respuesta enviada');
@@ -747,11 +781,14 @@ async function runSafe(fn) {
 }
 
 function bindVisibilityLeave() {
-  window.addEventListener('beforeunload', () => {
-    if (state.roomCode && state.playerId) leaveRoom(state.roomCode, state.playerId);
-  });
+  // iPhone no lanza beforeunload; pagehide sí.
+  const leave = () => {
+    if (state.roomCode && state.playerId && state.room?.players?.[state.playerId]) leaveRoom(state.roomCode, state.playerId);
+  };
+  window.addEventListener('beforeunload', leave);
+  window.addEventListener('pagehide', leave);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && state.roomCode && state.playerId) {
+    if (document.visibilityState === 'visible' && state.roomCode && state.playerId && state.room?.players?.[state.playerId]) {
       markPresence(state.roomCode, state.playerId);
     }
   });
