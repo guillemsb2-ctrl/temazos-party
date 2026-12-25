@@ -27,6 +27,16 @@
       </div>
     </header>
 
+    <!-- Reproductor del moderador: fuera de la vista principal para que la música no se corte al repintar. -->
+    <section id="song-dock" class="song-dock" hidden>
+      <div class="song-dock-video"><div id="yt-player"></div></div>
+      <div class="song-dock-side">
+        <p id="song-dock-status" class="helper-line"></p>
+        <button class="btn secondary small" id="btn-dock-toggle">▶️ Sonar</button>
+        <button class="link-btn" id="btn-open-song">Abrir en YouTube</button>
+      </div>
+    </section>
+
     <main id="main-view"></main>
   </div>
 
@@ -42,8 +52,8 @@
     <section class="card hero-card">
       <div class="card-head">
         <span class="eyebrow">multiplayer realtime</span>
-        <h2>Crea una sala o únete desde tu móvil</h2>
-        <p>El moderador abre la canción. Todos responden el año desde su propio móvil.</p>
+        <h2>Adivina el año de la canción</h2>
+        <p>Crea una sala y pasa el enlace. Cada uno responde desde su móvil.</p>
       </div>
       <div class="home-grid">
         <div class="field-block">
@@ -65,16 +75,13 @@
     <section id="my-rooms-section" class="card my-rooms-card" style="display:none">
       <div class="card-head compact">
         <span class="eyebrow neon">mis salas</span>
-        <h3>Salas creadas</h3>
+        <h3>Salas abiertas</h3>
       </div>
       <div id="my-rooms-list"></div>
     </section>
 
-    <section class="card config-card">
-      <div class="card-head compact">
-        <span class="eyebrow">configuración inicial</span>
-        <h3>Modo y listas del moderador</h3>
-      </div>
+    <details class="card config-card">
+      <summary class="config-summary">⚙️ Opciones de la sala: modo, listas y canciones propias</summary>
       <div class="field-block">
         <label>Modo</label>
         <div class="segmented" id="mode-picker"></div>
@@ -90,7 +97,7 @@
         <div id="home-playlist-editor"></div>
       </div>
       <div id="home-prompt-builder"></div>
-    </section>
+    </details>
   </template>
 
   <!-- Room/Lobby/Game views are rendered dynamically by ui.js -->

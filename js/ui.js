@@ -1,5 +1,5 @@
 import { GENRE_META } from './songs-data.js';
-import { escapeHtml, chipButton, segmentButton, safeHref } from './dom.js';
+import { escapeHtml, chipButton, segmentButton } from './dom.js';
 import { MODES, statusLabel, sortPlayers, roomShareUrl } from './utils.js';
 
 export function showToast(message) {
@@ -54,130 +54,80 @@ export function renderMyRooms(myRooms = []) {
   section.style.display = '';
   list.innerHTML = '';
   myRooms.forEach((room) => {
-    const players = room.players || {};
-    const playerArr = Object.values(players);
+    const playerArr = Object.values(room.players || {});
     const connectedCount = playerArr.filter((p) => p.connected).length;
-    const totalCount = playerArr.length;
-    const status = room.meta?.status || 'unknown';
-    const closed = room.meta?.closed;
+    const code = escapeHtml(room.meta?.roomCode || '');
     const row = document.createElement('div');
     row.className = 'my-room-row';
     row.innerHTML = `
-      <div class="my-room-info">
-        <strong class="my-room-code">${escapeHtml(room.meta?.roomCode || '----')}</strong>
-        <span class="my-room-status ${closed ? 'closed' : ''}">${closed ? 'Cerrada' : statusLabel(status)}</span>
-      </div>
-      <div class="my-room-players">
-        <span class="connected-dot" style="opacity:${connectedCount > 0 ? 1 : .25}"></span>
-        ${connectedCount}/${totalCount} jugadores
-      </div>
-      <div class="my-room-player-names">${playerArr.map((p) => escapeHtml(p.name || 'Jugador')).join(', ')}</div>
-      <button class="btn secondary my-room-enter" data-room-code="${escapeHtml(room.meta?.roomCode || '')}">Entrar</button>
-      ${closed ? `<button class="btn danger my-room-delete" data-delete-room="${escapeHtml(room.meta?.roomCode || '')}">🗑️ Borrar</button>` : ''}
+      <strong class="my-room-code">${code || '----'}</strong>
+      <span class="my-room-players">${connDot(connectedCount > 0)}${connectedCount}/${playerArr.length} · ${escapeHtml(statusLabel(room.meta?.status || 'lobby'))}</span>
+      <button class="btn secondary my-room-enter" data-room-code="${code}">Entrar</button>
     `;
     list.appendChild(row);
   });
 }
 
-/* ── LOBBY VIEW ── */
+/* ── SALA DE ESPERA ── */
 
 export function renderLobby({ room, currentPlayerId, isModerator }) {
   const view = document.getElementById('main-view');
-  view.innerHTML = '';
-
   const meta = room.meta || {};
-  const players = room.players || {};
-  const sortedPlayers = sortPlayers(players);
-  const totalCount = sortedPlayers.length;
-  const connectedCount = sortedPlayers.filter((p) => p.connected).length;
+  const sortedPlayers = sortPlayers(room.players || {});
   const activeGenres = meta.activeGenres || ['pop'];
   const shareUrl = meta.shareUrl || roomShareUrl(meta.roomCode || '');
+  const midGame = ['round_ready', 'round_timer_running', 'round_time_up', 'round_revealed'].includes(meta.status);
+  const genreChips = activeGenres.map((key) => {
+    const g = GENRE_META[key];
+    return g ? `<span class="chip active" data-key="${escapeHtml(key)}">${escapeHtml(g.emoji)} ${escapeHtml(g.label)}</span>` : '';
+  }).join('');
 
   view.innerHTML = `
     <section class="card room-summary">
       <div class="room-head">
-        <div>
-          <span class="eyebrow">sala activa</span>
-          <h2>TEMAZOS ROOM</h2>
-          <p class="muted-text">${escapeHtml(shareUrl)}</p>
-        </div>
-        <div class="room-code-box">
-          <span class="room-code-label">Código</span>
+        <div class="room-head-main">
+          <span class="eyebrow">sala</span>
           <strong class="room-code-value">${escapeHtml(meta.roomCode || '----')}</strong>
+          <p class="muted-text">${escapeHtml(MODES[meta.mode]?.label || 'Bala')} · gana quien llegue a ${String(meta.targetScore || '-')} puntos</p>
+          <div class="share-buttons">
+            <button class="btn secondary small" id="btn-share-room">Invitar</button>
+            <button class="btn secondary small" id="btn-copy-link">Copiar link</button>
+          </div>
         </div>
-      </div>
-
-      <div class="summary-grid">
-        <div class="mini-card"><span>Modo</span><strong>${escapeHtml(MODES[meta.mode]?.label || meta.mode || 'Bala')}</strong></div>
-        <div class="mini-card"><span>Objetivo</span><strong>${String(meta.targetScore || '-')}</strong></div>
-        <div class="mini-card"><span>Jugadores</span><strong>${totalCount}</strong></div>
-        <div class="mini-card"><span>Conectados</span><strong>${connectedCount}</strong></div>
-      </div>
-
-      <div class="share-wrap">
-        <div class="share-buttons">
-          <button class="btn secondary" id="btn-share-room">Compartir sala</button>
-          <button class="btn secondary" id="btn-copy-link">Copiar link</button>
-        </div>
-        <div class="share-link-box">${escapeHtml(shareUrl)}</div>
         <div id="qr-box" class="qr-box"></div>
       </div>
     </section>
 
     ${isModerator ? `
-    <section class="card">
-      <div class="card-head compact">
-        <span class="eyebrow">modo de juego</span>
-        <h3>Tipo de partida</h3>
-      </div>
-      <div class="segmented" id="lobby-mode-picker"></div>
+    <section class="card moderator-card lobby-mod-card">
+      ${midGame
+        ? '<button class="btn primary wide" id="btn-resume-match">▶️ Volver a la partida</button>'
+        : '<button class="btn primary wide" id="btn-start-match">🎮 Iniciar partida</button>'}
     </section>
-    ` : ''}
+    ` : `
+    <section class="card waiting-card">
+      <h3>Esperando al moderador…</h3>
+      <p class="helper-line">La partida empieza cuando el moderador pulse iniciar.</p>
+    </section>
+    `}
 
-    <section class="card">
-      <div class="card-head compact">
-        <span class="eyebrow">listas activas</span>
-        <h3>Géneros seleccionados</h3>
-      </div>
-      <div class="chip-wrap lobby-genres-display">
-        ${activeGenres.map((key) => {
-          const g = GENRE_META[key];
-          return g ? `<span class="chip active" data-key="${escapeHtml(key)}">${escapeHtml(g.emoji)} ${escapeHtml(g.label)}</span>` : '';
-        }).join('')}
-      </div>
-    </section>
-
-    <section class="card players-card">
-      <div class="card-head compact">
-        <span class="eyebrow">jugadores</span>
-        <h3>Ranking en vivo (${totalCount})</h3>
-        <p class="players-count-line">${connectedCount} conectado${connectedCount !== 1 ? 's' : ''} de ${totalCount} jugador${totalCount !== 1 ? 'es' : ''}</p>
-      </div>
-      <div id="players-list"></div>
-    </section>
+    ${playersCard(sortedPlayers)}
 
     ${isModerator ? `
-    <section class="card moderator-card lobby-mod-card">
-      <div class="card-head compact">
-        <span class="eyebrow neon">moderador</span>
-        <h3>Acciones</h3>
-      </div>
-      <div class="button-grid moderator-buttons">
-        ${['round_ready', 'round_timer_running', 'round_time_up', 'round_revealed'].includes(meta.status)
-          ? '<button class="btn primary" id="btn-resume-match">▶️ Volver a la partida</button>'
-          : '<button class="btn primary" id="btn-start-match">🎮 Iniciar partida</button>'}
-        <button class="btn secondary" id="btn-go-config">⚙️ Configuración</button>
-        <button class="btn secondary" id="btn-reset-match">🔄 Nueva partida</button>
-        <button class="btn danger" id="btn-close-room">🚪 Cerrar sala</button>
-        ${meta.closed ? '<button class="btn danger" id="btn-destroy-room">🗑️ Borrar sala</button>' : ''}
+    <section class="card">
+      <span class="eyebrow">tipo de partida</span>
+      <div class="segmented top-gap-sm" id="lobby-mode-picker"></div>
+      <div class="chip-wrap lobby-genres-display top-gap-sm">${genreChips}</div>
+      <div class="button-grid top-gap-sm">
+        <button class="btn secondary small" id="btn-go-config">⚙️ Listas y canciones</button>
+        <button class="btn secondary small" id="btn-reset-match">🔄 Puntos a cero</button>
+        <button class="btn danger small" id="btn-close-room">🚪 Terminar y cerrar sala</button>
       </div>
     </section>
     ` : `
     <section class="card">
-      <div class="card-head compact">
-        <h3>Esperando al moderador…</h3>
-        <p class="helper-line">El moderador iniciará la partida cuando todo esté listo.</p>
-      </div>
+      <span class="eyebrow">listas de esta sala</span>
+      <div class="chip-wrap lobby-genres-display top-gap-sm">${genreChips}</div>
     </section>
     `}
   `;
@@ -193,198 +143,180 @@ export function renderLobby({ room, currentPlayerId, isModerator }) {
     });
   }
 
-  const playersList = view.querySelector('#players-list');
-  renderPlayersList(playersList, sortedPlayers, currentPlayerId, null, isModerator);
+  renderPlayersList(view.querySelector('#players-list'), sortedPlayers, currentPlayerId, null, isModerator);
 
   const qrBox = view.querySelector('#qr-box');
   if (typeof QRCode !== 'undefined' && qrBox) {
     qrBox.innerHTML = '';
-    new QRCode(qrBox, { text: shareUrl, width: 112, height: 112 });
+    new QRCode(qrBox, { text: shareUrl, width: 96, height: 96 });
   }
 }
 
-/* ── GAME VIEW ── */
+/* ── PARTIDA ── */
+
+// El panel "Más opciones" del moderador se queda como estaba al repintar.
+let modMoreOpen = false;
 
 // `target` permite pintar la vista fuera de pantalla para actualizarla sin quitar el teclado.
 export function renderGame({ room, currentPlayerId, isModerator, remainingSeconds, target = null }) {
   const view = target || document.getElementById('main-view');
-  view.innerHTML = '';
-
   const meta = room.meta || {};
   const round = room.currentRound || {};
   const players = room.players || {};
   const me = players[currentPlayerId];
   const sortedPlayers = sortPlayers(players);
-  const totalCount = sortedPlayers.length;
-  const connectedCount = sortedPlayers.filter((p) => p.connected).length;
+  const status = meta.status;
+  const myAnswer = round.answers?.[currentPlayerId];
+  const canAnswer = Boolean(me) && ['round_ready', 'round_timer_running'].includes(status) && !myAnswer?.locked;
+  const revealed = ['round_revealed', 'match_finished'].includes(status) && Boolean(round.songTitle);
 
   view.innerHTML = `
-    <section class="game-status-bar card">
-      <div class="game-status-row">
-        <div class="game-status-item"><span class="eyebrow">sala</span><strong class="game-code">${escapeHtml(meta.roomCode || '')}</strong></div>
-        <div class="game-status-item"><span class="eyebrow">modo</span><strong>${escapeHtml(MODES[meta.mode]?.label || 'Bala')}</strong></div>
-        <div class="game-status-item"><span class="eyebrow">ronda</span><strong>${round.roundNumber || 0}</strong></div>
-        <div class="game-status-item"><span class="eyebrow">estado</span><strong>${escapeHtml(statusLabel(meta.status, meta.isTieBreak))}</strong></div>
-      </div>
-    </section>
+    <div class="game-strip">
+      <strong class="game-code">${escapeHtml(meta.roomCode || '')}</strong>
+      <span>Ronda ${round.roundNumber || 0}</span>
+      <span>Meta ${String(meta.targetScore || '-')} pts</span>
+      ${meta.isTieBreak ? '<span class="tie-tag">Desempate</span>' : ''}
+    </div>
 
-    <section class="grid-two">
-      <div class="card players-card">
-        <div class="card-head compact">
-          <span class="eyebrow">jugadores</span>
-          <h3>Ranking (${totalCount})</h3>
-          <p class="players-count-line">${connectedCount} conectado${connectedCount !== 1 ? 's' : ''}</p>
-        </div>
-        <div id="players-list"></div>
-      </div>
+    <div id="winner-slot"></div>
 
-      <div class="card player-action-card">
-        <div class="card-head compact">
-          <span class="eyebrow">tu respuesta</span>
-          <h3 id="round-title-display">${round.songTitle
-            ? escapeHtml(round.songTitle)
-            : 'Esperando ronda'}</h3>
-        </div>
-        ${round.songUrl ? `<div class="song-open-box"><button class="btn secondary" id="btn-open-song-player">🎵 Abrir canción</button></div>` : ''}
-        <div class="timer-box">
-          <div class="timer-ring">
-            <span id="timer-display">${remainingSeconds}</span>
+    <section class="card round-card${revealed ? ' is-revealed' : ''}">
+      ${revealed ? revealBlock(round, currentPlayerId, Boolean(me)) : `
+        <div class="round-top">
+          <div class="timer-ring"><span id="timer-display">${remainingSeconds}</span></div>
+          <div class="round-info">
+            <span class="eyebrow">¿de qué año es?</span>
+            <h3 id="round-title-display">${round.songTitle ? escapeHtml(round.songTitle) : 'Esperando canción'}</h3>
+            <p id="timer-hint">${escapeHtml(timerHint(status))}</p>
           </div>
-          <p id="timer-hint">${escapeHtml(timerHint(meta.status))}</p>
         </div>
+        ${canAnswer ? `
         <div class="answer-box">
           <input id="guess-input" type="number" inputmode="numeric" min="1900" max="2099" placeholder="Año" />
-          <button class="btn primary" id="btn-submit-guess">Enviar año</button>
-        </div>
-        <div class="helper-line" id="answer-status"></div>
-        <div id="round-reveal-box" class="reveal-box"></div>
-      </div>
+          <button class="btn primary" id="btn-submit-guess">Enviar</button>
+        </div>` : ''}
+        <div class="answer-status${myAnswer?.locked ? ' sent' : ''}" id="answer-status">${myAnswer?.locked
+          ? `Tu respuesta: <strong>${Number(myAnswer.guessYear)}</strong> ✓`
+          : escapeHtml(answerHint(status, me, round))}</div>
+        ${round.songUrl && !isModerator ? '<button class="link-btn" id="btn-open-song-player">🎵 Escuchar la canción en mi móvil</button>' : ''}
+      `}
     </section>
 
     <section id="moderator-panel-slot"></section>
-    <section id="winner-slot"></section>
+
+    ${playersCard(sortedPlayers)}
+
+    ${isModerator ? '' : '<div class="game-foot"><button class="link-btn" id="btn-back-lobby">Ver la sala y el código para invitar</button></div>'}
   `;
 
-  document.getElementById('phase-pill').textContent = statusLabel(meta.status, meta.isTieBreak).toUpperCase();
+  document.getElementById('phase-pill').textContent = statusLabel(status, meta.isTieBreak).toUpperCase();
 
-  const playersList = view.querySelector('#players-list');
-  renderPlayersList(playersList, sortedPlayers, currentPlayerId, round, false, meta.status);
+  renderPlayersList(view.querySelector('#players-list'), sortedPlayers, currentPlayerId, round, false, status);
 
-  const answerStatus = view.querySelector('#answer-status');
-  const myAnswer = round.answers?.[currentPlayerId];
-  answerStatus.textContent = myAnswer?.locked ? `Tu respuesta: ${myAnswer.guessYear}` : answerHint(meta.status, me, round, currentPlayerId);
+  if (isModerator) renderModeratorPanel(view.querySelector('#moderator-panel-slot'), { room });
 
-  const guessInput = view.querySelector('#guess-input');
-  const canAnswer = ['round_ready', 'round_timer_running'].includes(meta.status) && !myAnswer?.locked;
-  guessInput.disabled = !canAnswer;
-  view.querySelector('#btn-submit-guess').disabled = !canAnswer;
-
-  const revealBox = view.querySelector('#round-reveal-box');
-  if (['round_revealed', 'match_finished'].includes(meta.status) && round.songTitle) {
-    revealBox.innerHTML = `
-      <div class="song-title">${escapeHtml(round.songTitle)}</div>
-      <div class="song-year">${round.correctYear}</div>
-      <div class="helper-line">Resultados calculados automáticamente. El moderador puede ajustarlos.</div>
-    `;
-  }
-
-  if (isModerator) {
-    const modSlot = view.querySelector('#moderator-panel-slot');
-    renderCompactModeratorPanel(modSlot, { room });
-  }
-
-  const winnerSlot = view.querySelector('#winner-slot');
-  if (meta.status === 'match_finished') {
-    const leaders = sortPlayers(players);
-    const winner = leaders[0];
-    winnerSlot.innerHTML = `
+  if (status === 'match_finished') {
+    const winner = sortedPlayers[0];
+    view.querySelector('#winner-slot').innerHTML = `
       <section class="card winner-card">
         <div class="winner-glow"></div>
-        <span class="eyebrow gold">winner mode</span>
+        <span class="eyebrow gold">ha ganado</span>
         <h2 class="winner-name">${escapeHtml(winner?.name || 'Ganador')}</h2>
-        <p>${escapeHtml(meta.isTieBreak ? 'Ganó tras el desempate final.' : 'Ha conquistado la partida.')}</p>
-        <div class="winner-ranking">${leaders.map((p, i) => `<div class="player-row"><div class="player-main"><div class="rank-badge">${i + 1}</div><div class="player-name-block"><div class="player-name">${escapeHtml(p.name)}</div></div></div><div class="score-box">${p.score || 0}</div></div>`).join('')}</div>
-        <div style="margin-top:16px"><button class="btn secondary" id="btn-back-lobby">Volver al lobby</button></div>
+        <p>${escapeHtml(meta.isTieBreak ? 'Ganó tras el desempate final.' : `Con ${winner?.score || 0} puntos.`)}</p>
       </section>
     `;
   }
 }
 
-/* ── COMPACT MODERATOR PANEL (game view only) ── */
+function revealBlock(round, currentPlayerId, isPlayer) {
+  const result = round.results?.[currentPlayerId];
+  const guess = result?.guessYear ?? round.answers?.[currentPlayerId]?.guessYear ?? null;
+  const points = result?.finalPoints || 0;
+  const mine = !isPlayer ? '' : `
+    <div class="my-result ${points > 0 ? 'good' : 'bad'}">
+      ${guess === null ? 'No respondiste' : `Tú dijiste <strong>${Number(guess)}</strong>`} · <strong>${signed(points)}</strong> ${Math.abs(points) === 1 ? 'punto' : 'puntos'}
+    </div>`;
+  return `
+    <div class="reveal-box" id="round-reveal-box">
+      <span class="eyebrow gold">la respuesta era</span>
+      <div class="song-year">${escapeHtml(String(round.correctYear ?? ''))}</div>
+      <div class="song-title">${escapeHtml(round.songTitle)}</div>
+      ${mine}
+    </div>`;
+}
 
-function renderCompactModeratorPanel(container, { room }) {
+function playersCard(sortedPlayers) {
+  const total = sortedPlayers.length;
+  const connected = sortedPlayers.filter((p) => p.connected).length;
+  return `
+    <section class="card players-card">
+      <div class="players-head">
+        <h3>Clasificación</h3>
+        <span class="players-count-line">${connDot(connected > 0)}${connected} de ${total} conectado${total !== 1 ? 's' : ''}</span>
+      </div>
+      <div id="players-list"></div>
+    </section>`;
+}
+
+/* ── PANEL DEL MODERADOR (solo en partida) ── */
+
+// Un botón grande con el siguiente paso; el resto queda en "Más opciones".
+function renderModeratorPanel(container, { room }) {
   const meta = room.meta || {};
   const round = room.currentRound || {};
+  const status = meta.status;
+
+  const buttons = {
+    'btn-start-timer': { text: '▶️ Iniciar 35s', cls: 'primary', disabled: status !== 'round_ready' || !round.songId },
+    'btn-reveal-round': { text: '🎯 Revelar el año', cls: 'gold', disabled: !['round_ready', 'round_timer_running', 'round_time_up'].includes(status) || !round.songId },
+    'btn-next-round': { text: '⏭️ Siguiente canción', cls: 'green', disabled: status !== 'round_revealed' },
+    'btn-new-round': { text: 'Cambiar canción', cls: 'secondary', disabled: !['round_ready', 'lobby', 'round_revealed'].includes(status) },
+    'btn-reset-match': { text: status === 'match_finished' ? '🎮 Jugar otra partida' : 'Nueva partida', cls: status === 'match_finished' ? 'primary' : 'secondary', disabled: false },
+    'btn-back-lobby-mod': { text: 'Ver la sala', cls: 'secondary', disabled: false },
+    'btn-close-room': { text: 'Terminar y cerrar sala', cls: 'danger', disabled: false },
+  };
+  const primaryByStatus = {
+    round_ready: ['btn-start-timer'],
+    round_timer_running: ['btn-reveal-round'],
+    round_time_up: ['btn-reveal-round'],
+    round_revealed: ['btn-next-round'],
+    match_finished: ['btn-reset-match', 'btn-close-room'],
+  };
+  const primary = primaryByStatus[status] || ['btn-new-round'];
+  const button = (id, extra = '') => {
+    const b = buttons[id];
+    return `<button class="btn ${b.cls} ${extra}" id="${id}"${b.disabled ? ' disabled' : ''}>${b.text}</button>`;
+  };
+  const results = round.results || {};
+  const players = room.players || {};
+  const adjustRows = Object.entries(results).map(([playerId, result]) => `
+    <div class="adjust-row">
+      <span class="adjust-name">${escapeHtml(players[playerId]?.name || 'Jugador')}</span>
+      <span class="helper-line">${signed(result.finalPoints || 0)}</span>
+      <div class="adjust-controls">
+        <button class="adjust-btn" data-adjust-player="${escapeHtml(playerId)}" data-delta="-1">-1</button>
+        <button class="adjust-btn" data-adjust-player="${escapeHtml(playerId)}" data-delta="1">+1</button>
+      </div>
+    </div>`).join('');
 
   container.innerHTML = `
     <section class="card moderator-card compact-mod">
-      <div class="card-head compact">
-        <span class="eyebrow neon">moderador</span>
-        <h3>Control de ronda</h3>
-      </div>
-
-      <div class="button-grid moderator-buttons">
-        <button class="btn secondary" id="btn-new-round">Nueva ronda</button>
-        <button class="btn secondary" id="btn-open-song">Abrir canción</button>
-        <button class="btn secondary" id="btn-start-timer">Iniciar 35s</button>
-        <button class="btn gold" id="btn-reveal-round">Revelar</button>
-        <button class="btn green" id="btn-next-round">Siguiente</button>
-        <button class="btn secondary" id="btn-reset-match">Nueva partida</button>
-        <button class="btn danger" id="btn-close-room">Cerrar sala</button>
-        <button class="btn secondary" id="btn-back-lobby-mod">Volver al lobby</button>
-      </div>
-
-      <div class="song-link-panel" id="song-link-panel"></div>
-
-      <div class="card-head compact top-gap">
-        <span class="eyebrow">ajuste manual</span>
-        <h3>Puntos de la ronda</h3>
-      </div>
-      <div id="adjustments-list"></div>
+      <span class="eyebrow neon">moderador</span>
+      <div class="mod-primary">${primary.map((id) => button(id, 'wide')).join('')}</div>
+      <details class="mod-more" id="mod-more"${modMoreOpen ? ' open' : ''}>
+        <summary>Más opciones</summary>
+        <div class="button-grid top-gap-sm">
+          ${Object.keys(buttons).filter((id) => !primary.includes(id)).map((id) => button(id, 'small')).join('')}
+        </div>
+        <div class="eyebrow top-gap">corregir puntos de la ronda</div>
+        <div id="adjustments-list">${adjustRows || '<div class="helper-line">Aparecen después de revelar.</div>'}</div>
+      </details>
     </section>
   `;
-
-  container.querySelector('#btn-new-round').disabled = !['round_ready', 'lobby', 'round_revealed'].includes(meta.status);
-  container.querySelector('#btn-open-song').disabled = !round.songUrl;
-  container.querySelector('#btn-start-timer').disabled = meta.status !== 'round_ready' || !round.songId;
-  container.querySelector('#btn-reveal-round').disabled = !['round_ready', 'round_timer_running', 'round_time_up'].includes(meta.status) || !round.songId;
-  container.querySelector('#btn-next-round').disabled = meta.status !== 'round_revealed';
-
-  const songPanel = container.querySelector('#song-link-panel');
-  if (round.songUrl) {
-    const safeUrl = safeHref(round.songUrl);
-    songPanel.innerHTML = `<div class="helper-line">Canción cargada:</div><div class="song-url"><a href="${safeUrl}" target="_blank" rel="noopener noreferrer">${escapeHtml(round.songTitle)}</a></div>`;
-  } else {
-    songPanel.innerHTML = '<div class="helper-line">Aún no hay canción cargada.</div>';
-  }
-
-  const adjustmentsList = container.querySelector('#adjustments-list');
-  const results = round.results || {};
-  const players = room.players || {};
-  if (!Object.keys(results).length) {
-    adjustmentsList.innerHTML = '<div class="helper-line">Los ajustes aparecerán después de revelar.</div>';
-  } else {
-    adjustmentsList.innerHTML = '';
-    Object.entries(results).forEach(([playerId, result]) => {
-      const player = players[playerId];
-      const row = document.createElement('div');
-      row.className = 'adjust-row';
-      row.innerHTML = `
-        <div>
-          <strong>${escapeHtml(player?.name || 'Jugador')}</strong><br>
-          <span class="helper-line">Auto ${result.autoPoints || 0} · ajuste ${signed(result.manualAdjustment || 0)} · final ${result.finalPoints || 0}</span>
-        </div>
-        <div class="adjust-controls">
-          <button class="adjust-btn" data-adjust-player="${escapeHtml(playerId)}" data-delta="-1">-1</button>
-          <button class="adjust-btn" data-adjust-player="${escapeHtml(playerId)}" data-delta="1">+1</button>
-        </div>
-      `;
-      adjustmentsList.appendChild(row);
-    });
-  }
+  container.querySelector('#mod-more').addEventListener('toggle', (event) => { modMoreOpen = event.target.open; });
 }
 
-/* ── SHARED HELPERS ── */
+/* ── AYUDAS COMUNES ── */
 
 // Sustituye el contenido de `oldParent` por el de `newParent` sin tocar `keepNode`
 // (el campo donde el jugador está escribiendo), para que el móvil no cierre el teclado.
@@ -404,6 +336,11 @@ export function patchKeeping(oldParent, newParent, keepNode, newKeepNode) {
   return patchKeeping(oldKeep, newKeep, keepNode, newKeepNode);
 }
 
+function connDot(on) {
+  return `<span class="connected-dot${on ? '' : ' off'}"></span>`;
+}
+
+// Una línea por jugador: puesto, conectado o no, nombre, lo que ha hecho en la ronda y puntos.
 function renderPlayersList(container, sortedPlayers, currentPlayerId, round, showModActions, gameStatus) {
   if (!container) return;
   if (!sortedPlayers.length) {
@@ -416,32 +353,29 @@ function renderPlayersList(container, sortedPlayers, currentPlayerId, round, sho
     const roundResult = round?.results?.[player.id];
     const hasAnswered = isAnsweringPhase && !!round?.answers?.[player.id];
     const canManage = showModActions && !player.isModerator && player.id !== currentPlayerId;
+    let extra = '';
+    if (roundResult) {
+      const points = roundResult.finalPoints || 0;
+      extra = `<span class="round-extra ${points > 0 ? 'good' : ''}">${roundResult.guessYear ?? '—'} <b>${signed(points)}</b></span>`;
+    } else if (hasAnswered) {
+      extra = '<span class="answered-badge" title="Ya ha respondido">✓</span>';
+    }
     const row = document.createElement('div');
     row.className = `player-row${player.id === currentPlayerId ? ' is-me' : ''}${!player.connected ? ' disconnected' : ''}`;
     row.innerHTML = `
-      <div class="player-main">
-        <div class="rank-badge${index === 0 && (player.score || 0) > 0 ? ' rank-first' : ''}">${index + 1}</div>
-        <div class="player-name-block">
-          <div class="player-name">
-            ${escapeHtml(player.name || 'Jugador')}
-            ${player.isModerator ? '<span class="moderator-badge">👑 MOD</span>' : ''}
-            ${player.id === currentPlayerId ? '<span class="you-badge">TÚ</span>' : ''}
-          </div>
-          <div class="player-meta">
-            <span class="connected-dot" style="opacity:${player.connected ? 1 : .25}"></span>
-            ${player.connected ? '<span class="connected-text">conectado</span>' : '<span class="disconnected-text">desconectado</span>'}
-            ${hasAnswered ? '<span class="answered-badge">✓ respondido</span>' : ''}
-            ${roundResult ? ` · ronda ${signed(roundResult.finalPoints || 0)}` : ''}
-          </div>
-        </div>
-      </div>
-      <div class="player-actions-wrap">
-        ${canManage ? `
-          <button class="player-action-btn rename-btn" data-rename-player="${escapeHtml(player.id)}" data-current-name="${escapeHtml(player.name || '')}" title="Cambiar nombre">✏️</button>
-          <button class="player-action-btn kick-btn" data-kick-player="${escapeHtml(player.id)}" data-player-name="${escapeHtml(player.name || '')}" title="Expulsar jugador">🗑️</button>
-        ` : ''}
-        <div class="score-box">${player.score || 0}</div>
-      </div>
+      <span class="rank-badge${index === 0 && (player.score || 0) > 0 ? ' rank-first' : ''}">${index + 1}</span>
+      ${connDot(player.connected)}
+      <span class="player-name">${escapeHtml(player.name || 'Jugador')}</span>
+      ${player.isModerator ? '<span class="moderator-badge" title="Moderador">👑</span>' : ''}
+      ${player.id === currentPlayerId ? '<span class="you-badge">TÚ</span>' : ''}
+      ${player.connected ? '' : '<span class="disconnected-text">sin conexión</span>'}
+      <span class="row-spacer"></span>
+      ${extra}
+      ${canManage ? `
+        <button class="player-action-btn rename-btn" data-rename-player="${escapeHtml(player.id)}" data-current-name="${escapeHtml(player.name || '')}" title="Cambiar nombre">✏️</button>
+        <button class="player-action-btn kick-btn" data-kick-player="${escapeHtml(player.id)}" data-player-name="${escapeHtml(player.name || '')}" title="Expulsar jugador">🗑️</button>
+      ` : ''}
+      <span class="score-box">${player.score || 0}</span>
     `;
     container.appendChild(row);
   });
@@ -453,20 +387,15 @@ export function setAuthPill(text) {
 
 function timerHint(status) {
   if (status === 'round_timer_running') return 'Cuenta atrás en marcha.';
-  if (status === 'round_time_up') return 'Tiempo agotado. Esperando reveal.';
-  if (status === 'round_revealed') return 'Ronda revelada.';
-  if (status === 'match_finished') return 'Partida terminada.';
-  return 'Esperando al moderador.';
+  if (status === 'round_time_up') return 'Tiempo agotado.';
+  return 'Aún no corre el tiempo.';
 }
 
-function answerHint(status, me, round, currentPlayerId) {
-  if (!me) return 'Aún no has entrado como jugador.';
-  if (status === 'lobby') return 'La partida todavía no ha empezado.';
-  if (!round.songId) return 'Esperando a que el moderador cargue una canción.';
-  if (status === 'round_time_up') return 'Se cerró el tiempo para responder.';
-  if (status === 'round_revealed') return 'Mira el resultado de la ronda.';
-  if (status === 'match_finished') return 'La partida ha terminado.';
-  return 'Escribe un año y pulsa enviar.';
+function answerHint(status, me, round) {
+  if (!me) return 'Estás mirando: no has entrado como jugador.';
+  if (!round.songId) return 'Esperando a que el moderador ponga una canción.';
+  if (status === 'round_time_up') return 'No respondiste a tiempo. Esperando la respuesta.';
+  return 'Escribe el año y pulsa enviar.';
 }
 
 function signed(value) {

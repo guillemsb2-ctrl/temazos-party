@@ -3,11 +3,12 @@ import { renderHome, renderMyRooms, renderLobby, renderGame, patchKeeping, showT
 import { renderConfigView } from './config-view.js';
 import { GENRE_META } from './songs-data.js';
 import { MODES, ROOM_TIMER_SECONDS, safeUpperRoom, readStorage, writeStorage, roomShareUrl, clamp, friendlyError } from './utils.js';
-import { createRoom, joinRoom, fetchRoom, subscribeRoom, markPresence, cancelPresence, leaveRoom, updateRoomSettings, resetScores, closeRoom, destroyRoom, removePlayer, renamePlayer } from './room-service.js';
+import { createRoom, joinRoom, fetchRoom, subscribeRoom, markPresence, cancelPresence, leaveRoom, updateRoomSettings, resetScores, destroyRoom, removePlayer, renamePlayer } from './room-service.js';
 import { startMatch, createNextRound, startTimer, submitGuess, revealRound, nextRoundStep, adjustRoundPoints, forceTimeUp } from './game-service.js';
 import { renderPlaylistEditor } from './playlist-editor.js';
 import { syncPlaylistsToRoom } from './playlist-sync.js';
 import { renderPromptBuilder } from './prompt-builder.js';
+import { videoIdFromUrl, showSong, hideSong, playSong, toggleSong, canPlayHere, songPlayerStatus, onSongPlayerChange } from './youtube-player.js';
 
 const state = {
   authUser: null,
@@ -36,6 +37,7 @@ async function boot() {
   bindVisibilityLeave();
   watchGestures();
   watchGuessBlur();
+  bindSongDock();
   // Al recuperar la conexión, el jugador vuelve a marcarse como conectado.
   onReconnect(() => {
     if (state.roomCode && state.playerId && state.room?.players?.[state.playerId]) {
@@ -250,19 +252,47 @@ function paintHomeView() {
   loadMyRooms();
 }
 
+// Salas terminadas hace tiempo: su creador las cierra al volver a la portada.
+const STALE_ROOM_MS = 3 * 24 * 60 * 60 * 1000;
+
+function forgetRoom(roomCode) {
+  writeStorage('temazos.myRooms', readStorage('temazos.myRooms', []).filter((code) => code !== roomCode));
+  const lastRoom = readStorage('temazos.lastRoom', null);
+  if (lastRoom?.roomCode === roomCode) {
+    try { localStorage.removeItem('temazos.lastRoom'); } catch { /* sin almacenamiento */ }
+  }
+}
+
+function isRoomOver(room) {
+  const someoneConnected = Object.values(room.players || {}).some((p) => p.connected);
+  if (room.meta?.status === 'match_finished' && !someoneConnected) return true;
+  return !someoneConnected && Date.now() - (room.meta?.createdAt || 0) > STALE_ROOM_MS;
+}
+
+// "Mis salas" solo enseña salas abiertas. Las cerradas o ya terminadas se quitan solas.
 async function loadMyRooms() {
   const myRoomCodes = readStorage('temazos.myRooms', []);
   if (!myRoomCodes.length || !state.authUser) return;
 
-  const results = await Promise.allSettled(
-    myRoomCodes.slice(-10).map((code) => fetchRoom(code))
-  );
-  const myRooms = results
-    .filter((r) => r.status === 'fulfilled' && r.value)
-    .map((r) => r.value);
+  const codes = myRoomCodes.slice(-10);
+  const results = await Promise.allSettled(codes.map((code) => fetchRoom(code)));
+  const openRooms = [];
+  results.forEach((result, index) => {
+    if (result.status !== 'fulfilled') return;
+    const room = result.value;
+    if (!room || room.meta?.closed) return forgetRoom(codes[index]);
+    if (isRoomOver(room)) {
+      forgetRoom(codes[index]);
+      if (room.meta?.createdBy === state.authUser.uid) {
+        destroyRoom(codes[index]).catch((error) => console.warn('Room cleanup failed:', error?.message));
+      }
+      return;
+    }
+    openRooms.push(room);
+  });
 
   if (state.currentView !== 'home') return;
-  renderMyRooms(myRooms);
+  renderMyRooms(openRooms);
 
   document.querySelectorAll('[data-room-code]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -281,19 +311,15 @@ async function loadMyRooms() {
       handleJoinRoom();
     });
   });
+}
 
-  document.querySelectorAll('[data-delete-room]').forEach((btn) => {
-    btn.addEventListener('click', async () => runSafe(async () => {
-      const code = btn.dataset.deleteRoom;
-      if (!code) return;
-      if (!confirm('¿Seguro que quieres borrar esta sala? Esta acción no se puede deshacer.')) return;
-      const outcome = await destroyRoom(code);
-      const myRoomCodes = readStorage('temazos.myRooms', []);
-      writeStorage('temazos.myRooms', myRoomCodes.filter((c) => c !== code));
-      showToast(outcome === 'deleted' ? 'Sala borrada' : 'Sala cerrada y quitada de tu lista');
-      btn.closest('.my-room-row')?.remove();
-      if (!document.querySelector('.my-room-row')) renderMyRooms([]);
-    }));
+// "Terminar y cerrar sala": la sala deja de existir para todos y cada uno vuelve a la portada.
+async function handleCloseRoom() {
+  if (!confirm('¿Terminar y cerrar la sala? Todos los jugadores saldrán de ella.')) return;
+  await runSafe(async () => {
+    const code = state.roomCode;
+    await destroyRoom(code);
+    forgetRoom(code);
   });
 }
 
@@ -302,6 +328,7 @@ async function loadMyRooms() {
 function showLobbyView() {
   if (!state.room) return;
   state.renderedPhase = currentPhaseKey();
+  hideSong();
   renderView('lobby', () => {
     document.getElementById('phase-pill').textContent = 'LOBBY';
     renderLobby({
@@ -352,28 +379,16 @@ function bindLobbyEvents() {
 
   document.getElementById('btn-reset-match')?.addEventListener('click', async () => runOnce(async () => {
     await resetScores(state.roomCode, state.room?.players || {});
-    showToast('Sala reiniciada');
+    showToast('Puntos a cero');
   }));
 
-  document.getElementById('btn-close-room')?.addEventListener('click', async () => runSafe(async () => {
-    await closeRoom(state.roomCode);
-    showToast('Sala cerrada');
-  }));
-
-  document.getElementById('btn-destroy-room')?.addEventListener('click', async () => runSafe(async () => {
-    if (!confirm('¿Seguro que quieres borrar esta sala? Esta acción no se puede deshacer.')) return;
-    const code = state.roomCode;
-    const outcome = await destroyRoom(code);
-    const myRoomCodes = readStorage('temazos.myRooms', []);
-    writeStorage('temazos.myRooms', myRoomCodes.filter((c) => c !== code));
-    exitRoom();
-    showToast(outcome === 'deleted' ? 'Sala borrada' : 'Sala cerrada y quitada de tu lista');
-  }));
+  document.getElementById('btn-close-room')?.addEventListener('click', handleCloseRoom);
 }
 
 /* ── VIEW: CONFIG ── */
 
 function showConfigView() {
+  hideSong();
   renderView('config', paintConfigView);
 }
 
@@ -405,6 +420,7 @@ function showGameView() {
   if (!state.room) return;
   state.renderedPhase = currentPhaseKey();
   renderView('game', paintGameView);
+  syncSongDock();
   watchTimer(state.room);
   lockAnswerIfTimeUp();
 }
@@ -474,8 +490,9 @@ function bindGameEvents() {
     clearGuessInput();
     showToast('Nueva ronda lista');
   }));
-  document.getElementById('btn-open-song')?.addEventListener('click', () => openSongLink());
   document.getElementById('btn-start-timer')?.addEventListener('click', async () => runOnce(async () => {
+    // La canción empieza a sonar con el mismo toque (el móvil exige que sea un toque del usuario).
+    playSong();
     await startTimer(state.roomCode, state.room);
     showToast('Temporizador en marcha');
   }));
@@ -492,10 +509,7 @@ function bindGameEvents() {
     await resetScores(state.roomCode, state.room?.players || {});
     showToast('Sala reiniciada');
   }));
-  document.getElementById('btn-close-room')?.addEventListener('click', async () => runSafe(async () => {
-    await closeRoom(state.roomCode);
-    showToast('Sala cerrada');
-  }));
+  document.getElementById('btn-close-room')?.addEventListener('click', handleCloseRoom);
 
   document.querySelectorAll('[data-adjust-player]').forEach((button) => {
     button.addEventListener('click', async () => runSafe(async () => {
@@ -582,6 +596,7 @@ function exitRoom() {
   state.lobbyPinnedPhase = null;
   state.pendingRender = null;
   state.renderedPhase = null;
+  hideSong();
   history.replaceState({}, '', window.location.pathname);
   renderHomeView();
   loadMyRooms();
@@ -618,8 +633,10 @@ function connectToRoom(roomCode, resubscribes = 0) {
 
   state.roomUnsub = subscribeRoom(roomCode, (room) => {
     gotData = true;
-    if (!room) {
-      showToast('La sala ya no existe');
+    // Sala cerrada o borrada por el moderador: todos vuelven a la portada.
+    if (!room || room.meta?.closed) {
+      forgetRoom(roomCode);
+      showToast('La sala se ha cerrado. ¡Gracias por jugar!');
       exitRoom();
       return;
     }
@@ -658,9 +675,7 @@ function connectToRoom(roomCode, resubscribes = 0) {
       const status = state.room?.meta?.status || 'lobby';
       const isGameActive = ['round_ready', 'round_timer_running', 'round_time_up', 'round_revealed', 'match_finished'].includes(status);
 
-      if (state.currentView === 'config') {
-        return;
-      }
+      if (state.currentView === 'config') return;
 
       const phaseKey = currentPhaseKey();
       if (state.lobbyPinnedPhase && state.lobbyPinnedPhase !== phaseKey) state.lobbyPinnedPhase = null;
@@ -763,11 +778,52 @@ async function fallbackCopy(url) {
 function openSongLink() {
   const songUrl = (state.room?.currentRound?.songUrl || '').trim();
   if (!songUrl) return showToast('No hay canción cargada');
+  if (!/^https?:\/\//i.test(songUrl)) return showToast('El enlace de la canción no es válido');
   const opened = window.open(songUrl, '_blank', 'noopener,noreferrer');
   if (!opened) {
     fallbackCopy(songUrl);
     showToast('El navegador bloqueó la apertura. Link copiado.');
   }
+}
+
+/* ── REPRODUCTOR DEL MODERADOR ── */
+
+const SONG_STATUS_TEXT = {
+  loading: 'Cargando la canción…',
+  ready: 'Canción lista para sonar.',
+  playing: 'Sonando.',
+  paused: 'En pausa.',
+  error: 'Esta canción no se puede poner aquí. Ábrela en YouTube.',
+};
+
+function bindSongDock() {
+  document.getElementById('btn-dock-toggle')?.addEventListener('click', () => toggleSong());
+  document.getElementById('btn-open-song')?.addEventListener('click', () => openSongLink());
+  onSongPlayerChange(paintSongDock);
+}
+
+// El moderador ve el reproductor mientras hay una ronda en marcha.
+function syncSongDock() {
+  const status = state.room?.meta?.status;
+  const roundOn = ['round_ready', 'round_timer_running', 'round_time_up', 'round_revealed'].includes(status);
+  const videoId = roundOn && isModerator() ? videoIdFromUrl(state.room?.currentRound?.songUrl) : null;
+  if (videoId) showSong(videoId);
+  else hideSong();
+  paintSongDock();
+}
+
+function paintSongDock() {
+  const status = songPlayerStatus();
+  const dock = document.getElementById('song-dock');
+  const toggle = document.getElementById('btn-dock-toggle');
+  const text = document.getElementById('song-dock-status');
+  if (!dock || !toggle || !text) return;
+  dock.classList.toggle('has-error', status === 'error');
+  text.textContent = SONG_STATUS_TEXT[status] || '';
+  toggle.hidden = !canPlayHere();
+  toggle.textContent = status === 'playing' ? '⏸️ Pausar' : '▶️ Sonar';
+  const startButton = document.getElementById('btn-start-timer');
+  if (startButton) startButton.textContent = canPlayHere() ? '▶️ Canción y 35s' : '▶️ Iniciar 35s';
 }
 
 function bindPlayerManagementEvents() {
@@ -828,11 +884,11 @@ function autoJoinFromUrl() {
     document.getElementById('home-name').value = storedName;
   }
 
-  // Si este móvil ya estaba dentro de la sala (recarga, o Safari cerró la pestaña al
-  // ir a escuchar la canción), vuelve a entrar solo en vez de dejarlo en la portada.
+  // Quien ya ha jugado en este móvil entra directo con su nombre, sin volver a escribirlo.
+  // También cubre la recarga y cuando Safari cierra la pestaña a mitad de partida.
   const identity = readStorage(`temazos.identity.${code}`, null);
   const name = storedName || identity?.playerName || '';
-  if (identity?.playerId && name) {
+  if (name) {
     document.getElementById('home-name').value = name;
     handleJoinRoom();
   }

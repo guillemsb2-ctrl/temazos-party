@@ -197,7 +197,7 @@ export async function resetScores(roomCode, playersMap = {}) {
   await update(ref(db), patch);
 }
 
-export async function closeRoom(roomCode) {
+async function closeRoom(roomCode) {
   await update(ref(db, `rooms/${roomCode}/meta`), { closed: true, status: 'match_finished' });
 }
 
@@ -210,10 +210,6 @@ export async function destroyRoom(roomCode) {
   } catch (err) {
     if (!isPermissionDenied(err)) throw err;
   }
-  try {
-    await closeRoom(roomCode);
-  } catch (err) {
-    console.warn('closeRoom failed:', err?.message);
-  }
+  await closeRoom(roomCode);
   return 'closed';
 }
