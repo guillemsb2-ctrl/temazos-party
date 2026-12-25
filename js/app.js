@@ -8,7 +8,7 @@ import { startMatch, createNextRound, startTimer, submitGuess, revealRound, next
 import { renderPlaylistEditor } from './playlist-editor.js';
 import { syncPlaylistsToRoom } from './playlist-sync.js';
 import { renderPromptBuilder } from './prompt-builder.js';
-import { videoIdFromUrl, showSong, hideSong, playSong, toggleSong, canPlayHere, songPlayerStatus, onSongPlayerChange } from './youtube-player.js';
+import { videoIdFromUrl, showSong, showLinkOnly, hideSong, playSong, toggleSong, canPlayHere, songPlayerStatus, onSongPlayerChange } from './youtube-player.js';
 
 const state = {
   authUser: null,
@@ -793,7 +793,8 @@ const SONG_STATUS_TEXT = {
   ready: 'Canción lista para sonar.',
   playing: 'Sonando.',
   paused: 'En pausa.',
-  error: 'Esta canción no se puede poner aquí. Ábrela en YouTube.',
+  error: 'Esta canción no se puede poner aquí. Ábrela aparte.',
+  link: 'El enlace de esta canción no es un vídeo de YouTube. Ábrela aparte.',
 };
 
 function bindSongDock() {
@@ -806,8 +807,10 @@ function bindSongDock() {
 function syncSongDock() {
   const status = state.room?.meta?.status;
   const roundOn = ['round_ready', 'round_timer_running', 'round_time_up', 'round_revealed'].includes(status);
-  const videoId = roundOn && isModerator() ? videoIdFromUrl(state.room?.currentRound?.songUrl) : null;
+  const songUrl = roundOn && isModerator() ? (state.room?.currentRound?.songUrl || '') : '';
+  const videoId = videoIdFromUrl(songUrl);
   if (videoId) showSong(videoId);
+  else if (songUrl) showLinkOnly();
   else hideSong();
   paintSongDock();
 }
@@ -818,7 +821,7 @@ function paintSongDock() {
   const toggle = document.getElementById('btn-dock-toggle');
   const text = document.getElementById('song-dock-status');
   if (!dock || !toggle || !text) return;
-  dock.classList.toggle('has-error', status === 'error');
+  dock.classList.toggle('has-error', status === 'error' || status === 'link');
   text.textContent = SONG_STATUS_TEXT[status] || '';
   toggle.hidden = !canPlayHere();
   toggle.textContent = status === 'playing' ? '⏸️ Pausar' : '▶️ Sonar';
