@@ -219,8 +219,9 @@ export function renderLobby({ room, currentPlayerId, isModerator }) {
 
 /* ── GAME VIEW ── */
 
-export function renderGame({ room, currentPlayerId, isModerator, remainingSeconds }) {
-  const view = document.getElementById('main-view');
+// `target` permite pintar la vista fuera de pantalla para actualizarla sin quitar el teclado.
+export function renderGame({ room, currentPlayerId, isModerator, remainingSeconds, target = null }) {
+  const view = target || document.getElementById('main-view');
   view.innerHTML = '';
 
   const meta = room.meta || {};
@@ -398,6 +399,24 @@ function renderCompactModeratorPanel(container, { room }) {
 }
 
 /* ── SHARED HELPERS ── */
+
+// Sustituye el contenido de `oldParent` por el de `newParent` sin tocar `keepNode`
+// (el campo donde el jugador está escribiendo), para que el móvil no cierre el teclado.
+export function patchKeeping(oldParent, newParent, keepNode, newKeepNode) {
+  const oldKeep = [...oldParent.children].find((child) => child.contains(keepNode));
+  const newKeep = [...newParent.children].find((child) => child.contains(newKeepNode));
+  if (!oldKeep || !newKeep) return false;
+  [...oldParent.childNodes].forEach((child) => { if (child !== oldKeep) child.remove(); });
+  let beforeKeep = true;
+  [...newParent.childNodes].forEach((child) => {
+    if (child === newKeep) { beforeKeep = false; return; }
+    if (beforeKeep) oldParent.insertBefore(child, oldKeep);
+    else oldParent.appendChild(child);
+  });
+  if (oldKeep === keepNode) return true;
+  oldKeep.className = newKeep.className;
+  return patchKeeping(oldKeep, newKeep, keepNode, newKeepNode);
+}
 
 function renderPlayersList(container, sortedPlayers, currentPlayerId, round, showModActions, gameStatus) {
   if (!container) return;

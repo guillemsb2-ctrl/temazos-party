@@ -623,3 +623,13 @@ input[type="number"]::-webkit-outer-spin-button {
   .summary-grid-stats { grid-template-columns: repeat(3, 1fr); }
   .game-status-row { flex-wrap: nowrap; }
 }
+
+/* iPhone: Safari hace zoom y mueve la página al enfocar campos con letra menor de 16px */
+input, select, textarea,
+.playlist-textarea,
+.prompt-builder-section select,
+.prompt-builder-section .input,
+.prompt-output {
+  font-size: 16px;
+}
+html { overflow-anchor: none; }

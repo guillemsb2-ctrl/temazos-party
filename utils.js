@@ -38,8 +38,14 @@ export function statusLabel(status, isTieBreak = false) {
   return isTieBreak ? `${text} · Desempate` : text;
 }
 
+// Acepta el código tal cual o el enlace entero de la sala, y quita lo que Firebase no admite.
 export function safeUpperRoom(value = '') {
-  return value.trim().toUpperCase().replace(/\s+/g, '');
+  let text = String(value || '').trim();
+  const fromLink = text.match(/[?&]room=([^&#\s]+)/i);
+  if (fromLink) {
+    try { text = decodeURIComponent(fromLink[1]); } catch { text = fromLink[1]; }
+  }
+  return text.toUpperCase().replace(/[^A-Z0-9-]/g, '');
 }
 
 export function roomShareUrl(roomCode) {
@@ -61,7 +67,19 @@ export function readStorage(key, fallback = null) {
 }
 
 export function writeStorage(key, value) {
-  localStorage.setItem(key, JSON.stringify(value));
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (err) {
+    // Safari en modo privado o sin espacio: el juego sigue, solo no recuerda el dato.
+    console.warn('writeStorage failed:', err?.message);
+  }
+}
+
+export function friendlyError(error, fallback = 'Ha ocurrido un error') {
+  const text = `${error?.code || ''} ${error?.message || ''}`;
+  if (/permission[_ ]denied/i.test(text)) return 'Se perdió la conexión con la sala. Recarga la página y vuelve a entrar.';
+  if (/offline|network|timeout|failed to fetch/i.test(text)) return 'Sin conexión. Revisa tu internet y vuelve a intentarlo.';
+  return error?.message || fallback;
 }
 
 export function sortPlayers(playersMap = {}) {

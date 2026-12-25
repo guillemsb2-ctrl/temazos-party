@@ -1,9 +1,13 @@
 import { db, ref, set, update, get, onValue, remove, onDisconnect, serverTimestamp } from './firebase-client.js';
 import { MODES, randomCode, uid, roomShareUrl, ensureUniqueName, writeStorage, readStorage } from './utils.js';
 
-export function subscribeRoom(roomCode, callback) {
+export function subscribeRoom(roomCode, callback, onError) {
   const roomRef = ref(db, `rooms/${roomCode}`);
-  return onValue(roomRef, (snap) => callback(snap.val() || null));
+  return onValue(
+    roomRef,
+    (snap) => callback(snap.val() || null),
+    (error) => { if (onError) onError(error); },
+  );
 }
 
 export async function roomExists(roomCode) {

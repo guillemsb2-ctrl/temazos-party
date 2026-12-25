@@ -2,16 +2,15 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/fireba
 import {
   getAuth,
   signInAnonymously,
-  onAuthStateChanged,
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import {
   getDatabase,
   ref,
   onValue,
-  set,
-  update,
-  get,
-  remove,
+  set as fbSet,
+  update as fbUpdate,
+  get as fbGet,
+  remove as fbRemove,
   runTransaction,
   serverTimestamp,
   onDisconnect,
@@ -31,17 +30,55 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
 
-export { auth, db, ref, onValue, set, update, get, remove, runTransaction, serverTimestamp, onDisconnect };
+const AUTH_TIMEOUT_MS = 12000;
 
+function withTimeout(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+// Devuelve el usuario anónimo, reutilizando la sesión guardada si existe.
 export async function ensureAnonymousAuth() {
   if (auth.currentUser) return auth.currentUser;
-  await signInAnonymously(auth);
-  return await new Promise((resolve) => {
-    const unsub = onAuthStateChanged(auth, (user) => {
-      if (user) {
-        unsub();
-        resolve(user);
-      }
-    });
-  });
+  return withTimeout((async () => {
+    await auth.authStateReady();
+    if (auth.currentUser) return auth.currentUser;
+    const credential = await signInAnonymously(auth);
+    return credential.user;
+  })(), AUTH_TIMEOUT_MS, 'auth/timeout');
 }
+
+// Pide un token nuevo. Sirve cuando el móvil vuelve de segundo plano con la sesión caducada.
+export async function refreshAuth() {
+  const user = await ensureAnonymousAuth();
+  await withTimeout(user.getIdToken(true), AUTH_TIMEOUT_MS, 'auth/timeout');
+  return user;
+}
+
+export function isPermissionDenied(error) {
+  const text = `${error?.code || ''} ${error?.message || ''}`;
+  return /permission[_ ]denied/i.test(text);
+}
+
+// Si Firebase rechaza una operación por permisos, renueva la sesión y la repite una vez.
+function withAuthRetry(operation) {
+  return async (...args) => {
+    try {
+      return await operation(...args);
+    } catch (error) {
+      if (!isPermissionDenied(error)) throw error;
+      await refreshAuth();
+      return await operation(...args);
+    }
+  };
+}
+
+const set = withAuthRetry(fbSet);
+const update = withAuthRetry(fbUpdate);
+const get = withAuthRetry(fbGet);
+const remove = withAuthRetry(fbRemove);
+
+export { auth, db, ref, onValue, set, update, get, remove, runTransaction, serverTimestamp, onDisconnect };
