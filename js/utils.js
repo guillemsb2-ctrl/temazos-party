@@ -6,6 +6,24 @@ export const MODES = {
 
 export const ROOM_TIMER_SECONDS = 35;
 
+// Las reglas de Firebase no dejan borrar `usedSongIds`; al reiniciar se guarda esta marca.
+export const USED_SONGS_RESET_KEY = '_reset';
+
+// Estado de una ronda tal como se guarda en Firebase. Sin canción es la ronda vacía del lobby.
+export function buildRound({ roundNumber = 0, song = null } = {}) {
+  return {
+    roundNumber,
+    phase: song ? 'round_ready' : 'lobby',
+    songId: song?.id || '',
+    songUrl: (song?.url || '').trim(),
+    songTitle: (song?.title || '').trim(),
+    correctYear: song?.year ?? null,
+    timer: { duration: ROOM_TIMER_SECONDS, startedAt: null, endsAt: null, running: false },
+    answers: {},
+    results: {},
+  };
+}
+
 export function randomCode() {
   return `TEMA-${Math.floor(1000 + Math.random() * 9000)}`;
 }

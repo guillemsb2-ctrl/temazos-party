@@ -1,7 +1,5 @@
 import { db, ref, set, update, get, onValue, remove, onDisconnect, serverTimestamp, isPermissionDenied } from './firebase-client.js';
-import { MODES, randomCode, uid, roomShareUrl, ensureUniqueName, writeStorage, readStorage } from './utils.js';
-
-export const USED_SONGS_RESET_KEY = '_reset';
+import { MODES, USED_SONGS_RESET_KEY, buildRound, randomCode, uid, roomShareUrl, ensureUniqueName, writeStorage, readStorage } from './utils.js';
 
 export function subscribeRoom(roomCode, callback, onError) {
   const roomRef = ref(db, `rooms/${roomCode}`);
@@ -12,12 +10,18 @@ export function subscribeRoom(roomCode, callback, onError) {
   );
 }
 
-export async function roomExists(roomCode) {
+// Lee una sala una sola vez (sin quedarse escuchando). Devuelve null si no existe.
+export async function fetchRoom(roomCode) {
+  const snap = await get(ref(db, `rooms/${roomCode}`));
+  return snap.exists() ? snap.val() : null;
+}
+
+async function roomExists(roomCode) {
   const snap = await get(ref(db, `rooms/${roomCode}/meta`));
   return snap.exists();
 }
 
-export async function generateUniqueRoomCode() {
+async function generateUniqueRoomCode() {
   for (let i = 0; i < 10; i += 1) {
     const code = randomCode();
     if (!(await roomExists(code))) return code;
@@ -59,17 +63,7 @@ export async function createRoom({ playerName, ownerUid, selectedMode, activeGen
         isModerator: true,
       },
     },
-    currentRound: {
-      roundNumber: 0,
-      phase: 'lobby',
-      songId: '',
-      songUrl: '',
-      songTitle: '',
-      correctYear: null,
-      timer: { duration: 35, startedAt: null, endsAt: null, running: false },
-      answers: {},
-      results: {},
-    },
+    currentRound: buildRound(),
     usedSongIds: {},
     customSongs: {},
     history: {},
@@ -197,17 +191,7 @@ export async function resetScores(roomCode, playersMap = {}) {
   });
   patch[`rooms/${roomCode}/meta/status`] = 'lobby';
   patch[`rooms/${roomCode}/meta/isTieBreak`] = false;
-  patch[`rooms/${roomCode}/currentRound`] = {
-    roundNumber: 0,
-    phase: 'lobby',
-    songId: '',
-    songUrl: '',
-    songTitle: '',
-    correctYear: null,
-    timer: { duration: 35, startedAt: null, endsAt: null, running: false },
-    answers: {},
-    results: {},
-  };
+  patch[`rooms/${roomCode}/currentRound`] = buildRound();
   // Las reglas no dejan borrar `usedSongIds`, así que se sustituye por una marca.
   patch[`rooms/${roomCode}/usedSongIds`] = { [USED_SONGS_RESET_KEY]: true };
   await update(ref(db), patch);
@@ -232,20 +216,4 @@ export async function destroyRoom(roomCode) {
     console.warn('closeRoom failed:', err?.message);
   }
   return 'closed';
-}
-
-export async function addCustomSong({ url, title, year, genre }) {
-  const songKey = uid('song');
-  await set(ref(db, `globalSongs/${songKey}`), {
-    id: songKey,
-    url,
-    title,
-    year: Number(year),
-    genre,
-    addedAt: Date.now(),
-  });
-}
-
-export async function removeCustomSong(songKey) {
-  await remove(ref(db, `globalSongs/${songKey}`));
 }

@@ -1,11 +1,12 @@
-import { ensureAnonymousAuth, refreshAuth, isPermissionDenied, serverNow, onReconnect, db, ref, get, update } from './firebase-client.js';
+import { ensureAnonymousAuth, refreshAuth, isPermissionDenied, serverNow, onReconnect } from './firebase-client.js';
 import { renderHome, renderMyRooms, renderLobby, renderGame, patchKeeping, showToast, setAuthPill } from './ui.js';
 import { renderConfigView } from './config-view.js';
 import { GENRE_META } from './songs-data.js';
-import { MODES, safeUpperRoom, readStorage, writeStorage, roomShareUrl, clamp, friendlyError } from './utils.js';
-import { createRoom, joinRoom, subscribeRoom, markPresence, cancelPresence, leaveRoom, updateRoomSettings, resetScores, closeRoom, destroyRoom, removePlayer, renamePlayer } from './room-service.js';
+import { MODES, ROOM_TIMER_SECONDS, safeUpperRoom, readStorage, writeStorage, roomShareUrl, clamp, friendlyError } from './utils.js';
+import { createRoom, joinRoom, fetchRoom, subscribeRoom, markPresence, cancelPresence, leaveRoom, updateRoomSettings, resetScores, closeRoom, destroyRoom, removePlayer, renamePlayer } from './room-service.js';
 import { startMatch, createNextRound, startTimer, submitGuess, revealRound, nextRoundStep, adjustRoundPoints, forceTimeUp } from './game-service.js';
-import { loadSavedPlaylists, parsePlaylistText, renderPlaylistEditor } from './playlist-editor.js';
+import { renderPlaylistEditor } from './playlist-editor.js';
+import { syncPlaylistsToRoom } from './playlist-sync.js';
 import { renderPromptBuilder } from './prompt-builder.js';
 
 const state = {
@@ -18,7 +19,7 @@ const state = {
   moderatorToken: null,
   roomUnsub: null,
   timerTick: null,
-  remainingSeconds: 35,
+  remainingSeconds: ROOM_TIMER_SECONDS,
   currentView: null,
   joining: false,
   authPromise: null,
@@ -175,10 +176,7 @@ async function loadMyRooms() {
   if (!myRoomCodes.length || !state.authUser) return;
 
   const results = await Promise.allSettled(
-    myRoomCodes.slice(-10).map(async (code) => {
-      const snap = await get(ref(db, `rooms/${code}`));
-      return snap.exists() ? snap.val() : null;
-    })
+    myRoomCodes.slice(-10).map((code) => fetchRoom(code))
   );
   const myRooms = results
     .filter((r) => r.status === 'fulfilled' && r.value)
@@ -319,57 +317,6 @@ function paintConfigView() {
       });
     },
   });
-}
-
-function importSongKey(genreKey, url) {
-  // Java-style hash (prime 31) for deterministic, collision-resistant keys
-  let h = 0;
-  for (let i = 0; i < url.length; i++) {
-    h = Math.imul(31, h) + url.charCodeAt(i) | 0;
-  }
-  return `import_${genreKey}_${(h >>> 0).toString(36)}`;
-}
-
-async function syncPlaylistsToRoom(roomCode) {
-  if (!roomCode) return;
-  const saved = loadSavedPlaylists();
-  const seenUrls = new Set();
-  const songs = {};
-
-  for (const [genreKey, text] of Object.entries(saved)) {
-    if (!text) continue;
-    const { valid } = parsePlaylistText(text);
-    for (const song of valid) {
-      // Deduplicate by URL: same URL across genres = same song, keep first occurrence
-      const trimmedUrl = (song.url || '').trim();
-      // Límites de las reglas: URL hasta 500 caracteres y título hasta 300.
-      if (!trimmedUrl || trimmedUrl.length > 500 || seenUrls.has(trimmedUrl)) continue;
-      seenUrls.add(trimmedUrl);
-      const songKey = importSongKey(genreKey, trimmedUrl);
-      songs[songKey] = {
-        id: songKey,
-        url: trimmedUrl,
-        title: (song.title || '').trim().slice(0, 300),
-        year: Number(song.year),
-        genre: genreKey,
-        addedAt: Date.now(),
-      };
-    }
-  }
-
-  // Las reglas de Firebase solo dejan escribir canción a canción, no la lista entera.
-  const snap = await get(ref(db, `rooms/${roomCode}/customSongs`));
-  const existing = snap.val() || {};
-  const patch = {};
-  Object.keys(existing).forEach((songKey) => {
-    if (!songs[songKey]) patch[`rooms/${roomCode}/customSongs/${songKey}`] = null;
-  });
-  Object.entries(songs).forEach(([songKey, song]) => {
-    const old = existing[songKey];
-    if (old && old.url === song.url && old.title === song.title && old.year === song.year && old.genre === song.genre) return;
-    patch[`rooms/${roomCode}/customSongs/${songKey}`] = song;
-  });
-  if (Object.keys(patch).length) await update(ref(db), patch);
 }
 
 /* ── VIEW: GAME ── */
@@ -747,8 +694,8 @@ function isModerator() {
 
 function computeRemainingSeconds(room) {
   const timer = room?.currentRound?.timer || {};
-  if (!timer.endsAt) return 35;
-  return clamp(Math.ceil((timer.endsAt - serverNow()) / 1000), 0, timer.duration || 35);
+  if (!timer.endsAt) return ROOM_TIMER_SECONDS;
+  return clamp(Math.ceil((timer.endsAt - serverNow()) / 1000), 0, timer.duration || ROOM_TIMER_SECONDS);
 }
 
 function sanitizeName(name) {

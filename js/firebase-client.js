@@ -11,7 +11,6 @@ import {
   update as fbUpdate,
   get as fbGet,
   remove as fbRemove,
-  runTransaction,
   serverTimestamp,
   onDisconnect,
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js';
@@ -103,4 +102,4 @@ export function onReconnect(listener) {
   return () => reconnectListeners.delete(listener);
 }
 
-export { auth, db, ref, onValue, set, update, get, remove, runTransaction, serverTimestamp, onDisconnect };
+export { auth, db, ref, onValue, set, update, get, remove, serverTimestamp, onDisconnect };

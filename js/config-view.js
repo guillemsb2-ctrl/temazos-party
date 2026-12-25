@@ -1,34 +1,8 @@
 import { GENRE_META, getSongsByGenres } from './songs-data.js';
-import { MODES } from './utils.js';
+import { MODES, USED_SONGS_RESET_KEY } from './utils.js';
+import { escapeHtml, chipButton, segmentButton } from './dom.js';
 import { renderPlaylistEditor, loadSavedPlaylists, parsePlaylistText } from './playlist-editor.js';
 import { renderPromptBuilder } from './prompt-builder.js';
-
-function escapeHtml(value = '') {
-  return String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
-
-function chipButton({ text, active, attrs = {} }) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = `chip${active ? ' active' : ''}`;
-  button.textContent = text;
-  Object.entries(attrs).forEach(([k, v]) => button.setAttribute(k, v));
-  return button;
-}
-
-function segmentButton({ text, active, attrs = {} }) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = `segment${active ? ' active' : ''}`;
-  button.textContent = text;
-  Object.entries(attrs).forEach(([k, v]) => button.setAttribute(k, v));
-  return button;
-}
 
 export function renderConfigView(container, { room, roomCode, onBack, onSaveSettings, onSaveSongs }) {
   container.innerHTML = '';
@@ -208,7 +182,7 @@ export function renderConfigView(container, { room, roomCode, onBack, onSaveSett
         <div class="mini-card"><span>Importadas activas</span><strong>${activeImported}</strong></div>
         <div class="mini-card"><span>Total importadas</span><strong>${totalImported}</strong></div>
         <div class="mini-card"><span>Duplicadas eliminadas</span><strong>${totalDuplicates}</strong></div>
-        <div class="mini-card"><span>Ya jugadas</span><strong>${Object.keys(room?.usedSongIds || {}).filter((key) => key !== '_reset').length}</strong></div>
+        <div class="mini-card"><span>Ya jugadas</span><strong>${Object.keys(room?.usedSongIds || {}).filter((key) => key !== USED_SONGS_RESET_KEY).length}</strong></div>
       </div>
       ${warnings}
       <div class="summary-genre-list">${genreRows.join('')}</div>

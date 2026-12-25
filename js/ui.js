@@ -1,7 +1,6 @@
-import { GENRE_META, getSongsByGenres } from './songs-data.js';
+import { GENRE_META } from './songs-data.js';
+import { escapeHtml, chipButton, segmentButton, safeHref } from './dom.js';
 import { MODES, statusLabel, sortPlayers, roomShareUrl } from './utils.js';
-
-let qrInstance = null;
 
 export function showToast(message) {
   const toast = document.getElementById('toast');
@@ -9,24 +8,6 @@ export function showToast(message) {
   toast.classList.add('show');
   clearTimeout(showToast._t);
   showToast._t = setTimeout(() => toast.classList.remove('show'), 2200);
-}
-
-function chipButton({ text, active, attrs = {} }) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = `chip${active ? ' active' : ''}`;
-  button.textContent = text;
-  Object.entries(attrs).forEach(([k, v]) => button.setAttribute(k, v));
-  return button;
-}
-
-function segmentButton({ text, active, attrs = {} }) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = `segment${active ? ' active' : ''}`;
-  button.textContent = text;
-  Object.entries(attrs).forEach(([k, v]) => button.setAttribute(k, v));
-  return button;
 }
 
 export function renderHome({ selectedMode, selectedGenres, lastRoom, inviteRoomCode, myRooms }) {
@@ -490,21 +471,3 @@ function signed(value) {
   return String(value);
 }
 
-function escapeHtml(value = '') {
-  return String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
-
-function safeHref(url = '') {
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return escapeHtml(url);
-    }
-  } catch {}
-  return '#';
-}
