@@ -14,7 +14,7 @@ let player = null;
 let playerReady = false;
 let wantedVideoId = null;
 let loadedVideoId = null;
-let status = 'off'; // off | loading | ready | playing | paused | error
+let status = 'off'; // off | loading | ready | playing | paused | error | link
 let listener = () => {};
 
 export function onSongPlayerChange(callback) {
@@ -131,6 +131,19 @@ export function toggleSong() {
   if (status === 'playing') player.pauseVideo();
   else player.playVideo();
   return true;
+}
+
+// La canción no es un vídeo de YouTube (por ejemplo, un enlace de búsqueda o de otra web):
+// se enseña solo el botón para abrirla aparte.
+export function showLinkOnly() {
+  const dock = document.getElementById('song-dock');
+  if (dock) dock.hidden = false;
+  wantedVideoId = null;
+  loadedVideoId = null;
+  if (playerReady) {
+    try { player.stopVideo(); } catch { /* el reproductor ya no existe */ }
+  }
+  setStatus('link');
 }
 
 // Para la música y esconde el reproductor (al salir de la partida).
