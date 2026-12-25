@@ -1,7 +1,6 @@
-import { GENRE_META, getSongsByGenres } from './songs-data.js';
+import { GENRE_META } from './songs-data.js';
+import { escapeHtml, chipButton, segmentButton, safeHref } from './dom.js';
 import { MODES, statusLabel, sortPlayers, roomShareUrl } from './utils.js';
-
-let qrInstance = null;
 
 export function showToast(message) {
   const toast = document.getElementById('toast');
@@ -11,29 +10,14 @@ export function showToast(message) {
   showToast._t = setTimeout(() => toast.classList.remove('show'), 2200);
 }
 
-function chipButton({ text, active, attrs = {} }) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = `chip${active ? ' active' : ''}`;
-  button.textContent = text;
-  Object.entries(attrs).forEach(([k, v]) => button.setAttribute(k, v));
-  return button;
-}
-
-function segmentButton({ text, active, attrs = {} }) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = `segment${active ? ' active' : ''}`;
-  button.textContent = text;
-  Object.entries(attrs).forEach(([k, v]) => button.setAttribute(k, v));
-  return button;
-}
-
 export function renderHome({ selectedMode, selectedGenres, lastRoom, inviteRoomCode, myRooms }) {
   const view = document.getElementById('main-view');
   const tpl = document.getElementById('home-template');
   view.innerHTML = '';
   view.appendChild(tpl.content.cloneNode(true));
+
+  // Con un enlace de invitación solo se ve la sala a la que te invitan (ver `.invite-mode` en styles.css).
+  view.classList.toggle('invite-mode', Boolean(inviteRoomCode));
 
   if (inviteRoomCode) {
     const banner = document.getElementById('invite-banner');
@@ -490,21 +474,3 @@ function signed(value) {
   return String(value);
 }
 
-function escapeHtml(value = '') {
-  return String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
-
-function safeHref(url = '') {
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return escapeHtml(url);
-    }
-  } catch {}
-  return '#';
-}

@@ -1,11 +1,12 @@
-import { ensureAnonymousAuth, refreshAuth, isPermissionDenied, serverNow, onReconnect, db, ref, get, update } from './firebase-client.js';
+import { ensureAnonymousAuth, refreshAuth, isPermissionDenied, serverNow, onReconnect } from './firebase-client.js';
 import { renderHome, renderMyRooms, renderLobby, renderGame, patchKeeping, showToast, setAuthPill } from './ui.js';
 import { renderConfigView } from './config-view.js';
 import { GENRE_META } from './songs-data.js';
-import { MODES, safeUpperRoom, readStorage, writeStorage, roomShareUrl, clamp, friendlyError } from './utils.js';
-import { createRoom, joinRoom, subscribeRoom, markPresence, cancelPresence, leaveRoom, updateRoomSettings, resetScores, closeRoom, destroyRoom, removePlayer, renamePlayer } from './room-service.js';
+import { MODES, ROOM_TIMER_SECONDS, safeUpperRoom, readStorage, writeStorage, roomShareUrl, clamp, friendlyError } from './utils.js';
+import { createRoom, joinRoom, fetchRoom, subscribeRoom, markPresence, cancelPresence, leaveRoom, updateRoomSettings, resetScores, closeRoom, destroyRoom, removePlayer, renamePlayer } from './room-service.js';
 import { startMatch, createNextRound, startTimer, submitGuess, revealRound, nextRoundStep, adjustRoundPoints, forceTimeUp } from './game-service.js';
-import { loadSavedPlaylists, parsePlaylistText, renderPlaylistEditor } from './playlist-editor.js';
+import { renderPlaylistEditor } from './playlist-editor.js';
+import { syncPlaylistsToRoom } from './playlist-sync.js';
 import { renderPromptBuilder } from './prompt-builder.js';
 
 const state = {
@@ -18,10 +19,12 @@ const state = {
   moderatorToken: null,
   roomUnsub: null,
   timerTick: null,
-  remainingSeconds: 35,
+  remainingSeconds: ROOM_TIMER_SECONDS,
   currentView: null,
   joining: false,
   authPromise: null,
+  pendingRender: null,
+  renderedPhase: null,
   busy: false,
   lobbyPinnedPhase: null,
   renderTimer: null,
@@ -31,6 +34,8 @@ const AUTH_ATTEMPTS = 3;
 
 async function boot() {
   bindVisibilityLeave();
+  watchGestures();
+  watchGuessBlur();
   // Al recuperar la conexión, el jugador vuelve a marcarse como conectado.
   onReconnect(() => {
     if (state.roomCode && state.playerId && state.room?.players?.[state.playerId]) {
@@ -78,11 +83,86 @@ function renderView(viewName, render) {
   const view = document.getElementById('main-view');
   const sameView = state.currentView === viewName;
   const scrollY = window.scrollY;
+  const anchor = sameView ? pickScrollAnchor(view) : null;
   view.style.minHeight = sameView ? `${view.offsetHeight}px` : '';
   state.currentView = viewName;
   render();
   view.style.minHeight = '';
-  window.scrollTo(0, sameView ? scrollY : 0);
+
+  if (!sameView) {
+    if (window.scrollY !== 0) window.scrollTo(0, 0);
+    return;
+  }
+  // Safari no compensa cuando cambia el alto de lo que hay por encima (por ejemplo, entra
+  // un jugador y la lista crece): se recoloca la página para que lo que se estaba mirando
+  // siga en el mismo sitio. Si nada se ha movido, no se toca el scroll.
+  const anchorNode = anchor && document.getElementById(anchor.id);
+  if (anchorNode) {
+    const shift = anchorNode.getBoundingClientRect().top - anchor.top;
+    if (Math.abs(shift) > 1) window.scrollBy(0, shift);
+  } else if (Math.abs(window.scrollY - scrollY) > 1) {
+    window.scrollTo(0, scrollY);
+  }
+}
+
+// Elementos que existen antes y después de repintar y sirven de referencia para el scroll.
+const SCROLL_ANCHOR_IDS = [
+  'guess-input', 'timer-display', 'players-list', 'btn-start-match', 'btn-resume-match',
+  'btn-new-round', 'qr-box', 'btn-share-room', 'config-btn-back',
+];
+
+// Devuelve el elemento de referencia que el jugador tiene a la vista (o donde está escribiendo).
+function pickScrollAnchor(view) {
+  const active = document.activeElement;
+  if (active?.id && view.contains(active)) {
+    return { id: active.id, top: active.getBoundingClientRect().top };
+  }
+  for (const id of SCROLL_ANCHOR_IDS) {
+    const node = document.getElementById(id);
+    if (!node) continue;
+    const rect = node.getBoundingClientRect();
+    if (rect.bottom > 0 && rect.top < window.innerHeight) return { id, top: rect.top };
+  }
+  return null;
+}
+
+// Mientras el jugador tiene el dedo en la pantalla o la página sigue deslizándose, no se
+// repinta: cambiar el contenido bajo el dedo corta el gesto en iPhone y la página salta.
+const gesture = { touching: false, lastScrollAt: 0 };
+const SCROLL_SETTLE_MS = 200;
+const MAX_RENDER_WAIT_MS = 2500;
+
+function watchGestures() {
+  const passive = { passive: true };
+  window.addEventListener('touchstart', () => { gesture.touching = true; }, passive);
+  window.addEventListener('touchend', () => { gesture.touching = false; }, passive);
+  window.addEventListener('touchcancel', () => { gesture.touching = false; }, passive);
+  window.addEventListener('scroll', () => { gesture.lastScrollAt = Date.now(); }, passive);
+}
+
+// Fase de la partida: estado y número de ronda.
+function currentPhaseKey() {
+  return `${state.room?.meta?.status || 'lobby'}:${state.room?.currentRound?.roundNumber || 0}`;
+}
+
+function isTypingGuess() {
+  const input = document.getElementById('guess-input');
+  return Boolean(input && document.activeElement === input);
+}
+
+// Al salir del campo del año se pinta lo que quedó pendiente mientras se escribía.
+function watchGuessBlur() {
+  document.addEventListener('focusout', (event) => {
+    if (event.target?.id !== 'guess-input' || !state.pendingRender) return;
+    const render = state.pendingRender;
+    state.pendingRender = null;
+    clearTimeout(state.renderTimer);
+    state.renderTimer = setTimeout(render, 120);
+  });
+}
+
+function userIsScrolling() {
+  return gesture.touching || Date.now() - gesture.lastScrollAt < SCROLL_SETTLE_MS;
 }
 
 function renderHomeView() {
@@ -175,10 +255,7 @@ async function loadMyRooms() {
   if (!myRoomCodes.length || !state.authUser) return;
 
   const results = await Promise.allSettled(
-    myRoomCodes.slice(-10).map(async (code) => {
-      const snap = await get(ref(db, `rooms/${code}`));
-      return snap.exists() ? snap.val() : null;
-    })
+    myRoomCodes.slice(-10).map((code) => fetchRoom(code))
   );
   const myRooms = results
     .filter((r) => r.status === 'fulfilled' && r.value)
@@ -224,6 +301,7 @@ async function loadMyRooms() {
 
 function showLobbyView() {
   if (!state.room) return;
+  state.renderedPhase = currentPhaseKey();
   renderView('lobby', () => {
     document.getElementById('phase-pill').textContent = 'LOBBY';
     renderLobby({
@@ -321,61 +399,11 @@ function paintConfigView() {
   });
 }
 
-function importSongKey(genreKey, url) {
-  // Java-style hash (prime 31) for deterministic, collision-resistant keys
-  let h = 0;
-  for (let i = 0; i < url.length; i++) {
-    h = Math.imul(31, h) + url.charCodeAt(i) | 0;
-  }
-  return `import_${genreKey}_${(h >>> 0).toString(36)}`;
-}
-
-async function syncPlaylistsToRoom(roomCode) {
-  if (!roomCode) return;
-  const saved = loadSavedPlaylists();
-  const seenUrls = new Set();
-  const songs = {};
-
-  for (const [genreKey, text] of Object.entries(saved)) {
-    if (!text) continue;
-    const { valid } = parsePlaylistText(text);
-    for (const song of valid) {
-      // Deduplicate by URL: same URL across genres = same song, keep first occurrence
-      const trimmedUrl = (song.url || '').trim();
-      // Límites de las reglas: URL hasta 500 caracteres y título hasta 300.
-      if (!trimmedUrl || trimmedUrl.length > 500 || seenUrls.has(trimmedUrl)) continue;
-      seenUrls.add(trimmedUrl);
-      const songKey = importSongKey(genreKey, trimmedUrl);
-      songs[songKey] = {
-        id: songKey,
-        url: trimmedUrl,
-        title: (song.title || '').trim().slice(0, 300),
-        year: Number(song.year),
-        genre: genreKey,
-        addedAt: Date.now(),
-      };
-    }
-  }
-
-  // Las reglas de Firebase solo dejan escribir canción a canción, no la lista entera.
-  const snap = await get(ref(db, `rooms/${roomCode}/customSongs`));
-  const existing = snap.val() || {};
-  const patch = {};
-  Object.keys(existing).forEach((songKey) => {
-    if (!songs[songKey]) patch[`rooms/${roomCode}/customSongs/${songKey}`] = null;
-  });
-  Object.entries(songs).forEach(([songKey, song]) => {
-    const old = existing[songKey];
-    if (old && old.url === song.url && old.title === song.title && old.year === song.year && old.genre === song.genre) return;
-    patch[`rooms/${roomCode}/customSongs/${songKey}`] = song;
-  });
-  if (Object.keys(patch).length) await update(ref(db), patch);
-}
-
 /* ── VIEW: GAME ── */
 
 function showGameView() {
   if (!state.room) return;
+  state.renderedPhase = currentPhaseKey();
   renderView('game', paintGameView);
   watchTimer(state.room);
   lockAnswerIfTimeUp();
@@ -428,7 +456,7 @@ function bindGameEvents() {
 
   // El lobby se queda a la vista hasta que cambie la fase de la partida.
   const backToLobby = () => {
-    state.lobbyPinnedPhase = `${state.room?.meta?.status || 'lobby'}:${state.room?.currentRound?.roundNumber || 0}`;
+    state.lobbyPinnedPhase = currentPhaseKey();
     showLobbyView();
   };
   document.getElementById('btn-back-lobby')?.addEventListener('click', backToLobby);
@@ -529,6 +557,13 @@ async function handleJoinRoom() {
     connectToRoom(roomCode);
   } catch (err) {
     console.error(err);
+    // Si la sala del enlace ya no existe o está cerrada, se vuelve a la portada normal
+    // para que la persona no se quede atascada en una invitación que no sirve.
+    if (getRequestedRoomCode() && /Sala no encontrada|sala está cerrada/i.test(err?.message || '')) {
+      history.replaceState({}, '', window.location.pathname);
+      renderHomeView();
+      loadMyRooms();
+    }
     showToast(friendlyError(err, 'Error al unirse'));
   } finally {
     state.joining = false;
@@ -545,6 +580,8 @@ function exitRoom() {
   state.playerId = null;
   state.moderatorToken = null;
   state.lobbyPinnedPhase = null;
+  state.pendingRender = null;
+  state.renderedPhase = null;
   history.replaceState({}, '', window.location.pathname);
   renderHomeView();
   loadMyRooms();
@@ -612,24 +649,38 @@ function connectToRoom(roomCode, resubscribes = 0) {
     lastRoomJson = fingerprint;
 
     clearTimeout(state.renderTimer);
-    state.renderTimer = setTimeout(() => {
+    const renderRoom = (waited = 0) => {
       if (state.roomCode !== roomCode || !state.room) return;
-      const status = room?.meta?.status || 'lobby';
+      if (userIsScrolling() && waited < MAX_RENDER_WAIT_MS) {
+        state.renderTimer = setTimeout(() => renderRoom(waited + SCROLL_SETTLE_MS), SCROLL_SETTLE_MS);
+        return;
+      }
+      const status = state.room?.meta?.status || 'lobby';
       const isGameActive = ['round_ready', 'round_timer_running', 'round_time_up', 'round_revealed', 'match_finished'].includes(status);
 
       if (state.currentView === 'config') {
         return;
       }
 
-      const phaseKey = `${status}:${room?.currentRound?.roundNumber || 0}`;
+      const phaseKey = currentPhaseKey();
       if (state.lobbyPinnedPhase && state.lobbyPinnedPhase !== phaseKey) state.lobbyPinnedPhase = null;
+
+      // Mientras el jugador escribe el año no se repinta nada (salvo que cambie la fase):
+      // en iPhone, tocar la página con el teclado abierto hace que la pantalla se mueva sola.
+      // Lo pendiente se pinta en cuanto suelta el campo.
+      if (isTypingGuess() && state.renderedPhase === phaseKey) {
+        state.pendingRender = renderRoom;
+        return;
+      }
+      state.pendingRender = null;
 
       if (isGameActive && !state.lobbyPinnedPhase) {
         showGameView();
       } else {
         showLobbyView();
       }
-    }, 80);
+    };
+    state.renderTimer = setTimeout(renderRoom, 80);
   }, handleSubscriptionError);
 }
 
@@ -638,7 +689,7 @@ function roomFingerprint(room, playerId) {
   const round = room?.currentRound || {};
   const players = room?.players || {};
   return JSON.stringify({
-    s: meta.status, m: meta.mode, t: meta.targetScore, tb: meta.isTieBreak,
+    s: meta.status, mo: meta.moderatorId, m: meta.mode, t: meta.targetScore, tb: meta.isTieBreak,
     cl: meta.closed, ag: meta.activeGenres,
     rn: round.roundNumber, ph: round.phase, si: round.songId,
     st: round.songTitle, cy: round.correctYear,
@@ -677,6 +728,8 @@ async function handleSubmitGuess() {
   if (!Number.isInteger(guessYear) || guessYear < 1900 || guessYear > 2099) return showToast('Escribe un año entre 1900 y 2099');
   await runSafe(async () => {
     await submitGuess(state.roomCode, state.playerId, guessYear, state.room);
+    // Cierra el teclado y deja que la pantalla se actualice con la respuesta.
+    input.blur();
     showToast('Respuesta enviada');
   });
 }
@@ -747,8 +800,8 @@ function isModerator() {
 
 function computeRemainingSeconds(room) {
   const timer = room?.currentRound?.timer || {};
-  if (!timer.endsAt) return 35;
-  return clamp(Math.ceil((timer.endsAt - serverNow()) / 1000), 0, timer.duration || 35);
+  if (!timer.endsAt) return ROOM_TIMER_SECONDS;
+  return clamp(Math.ceil((timer.endsAt - serverNow()) / 1000), 0, timer.duration || ROOM_TIMER_SECONDS);
 }
 
 function sanitizeName(name) {

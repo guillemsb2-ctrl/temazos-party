@@ -1,13 +1,5 @@
-// prompt-builder.js – Generates AI prompts for song-list creation
-
-function escapeHtml(value = '') {
-  return String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
+// Genera el texto que se pega en un chatbot de IA para pedirle listas de canciones.
+import { escapeHtml } from './dom.js';
 
 function buildPromptText(genreLabel, quantity) {
   return `Genera una lista de ${quantity} canciones del género ${genreLabel} en formato exacto:

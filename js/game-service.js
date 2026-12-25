@@ -1,8 +1,8 @@
 import { db, ref, update, get, serverNow } from './firebase-client.js';
-import { ROOM_TIMER_SECONDS, MODES, calculatePoints, sortPlayers } from './utils.js';
+import { ROOM_TIMER_SECONDS, MODES, buildRound, calculatePoints, sortPlayers } from './utils.js';
 import { getSongsByGenres } from './songs-data.js';
 
-async function pickUnusedSong(room) {
+function pickUnusedSong(room) {
   const activeGenres = room?.meta?.activeGenres || ['pop'];
   const used = room?.usedSongIds || {};
   let pool = getSongsByGenres(activeGenres).filter((song) => !used[song.id]);
@@ -22,50 +22,43 @@ async function pickUnusedSong(room) {
   return pool[Math.floor(Math.random() * pool.length)];
 }
 
-export async function startMatch(roomCode) {
+async function readRoom(roomCode) {
   const roomSnap = await get(ref(db, `rooms/${roomCode}`));
   const room = roomSnap.val();
   if (!room) throw new Error('Sala no encontrada');
-  const song = await pickUnusedSong(room);
+  return room;
+}
+
+// Elige una canción sin usar y deja la ronda lista para que el moderador inicie el tiempo.
+async function loadRound(roomCode, room, roundNumber) {
+  const song = pickUnusedSong(room);
   await update(ref(db), {
     [`rooms/${roomCode}/meta/status`]: 'round_ready',
-    [`rooms/${roomCode}/currentRound`]: {
-      roundNumber: 1,
-      phase: 'round_ready',
-      songId: song.id,
-      songUrl: (song.url || '').trim(),
-      songTitle: (song.title || '').trim(),
-      correctYear: song.year,
-      timer: { duration: ROOM_TIMER_SECONDS, startedAt: null, endsAt: null, running: false },
-      answers: {},
-      results: {},
-    },
+    [`rooms/${roomCode}/currentRound`]: buildRound({ roundNumber, song }),
     [`rooms/${roomCode}/usedSongIds/${song.id}`]: true,
   });
 }
 
+function nextRoundNumber(room) {
+  return Number(room?.currentRound?.roundNumber || 0) + 1;
+}
+
+export async function startMatch(roomCode) {
+  const room = await readRoom(roomCode);
+  await loadRound(roomCode, room, 1);
+}
+
+// "Nueva ronda": cambia de canción aunque la ronda actual no se haya revelado.
 export async function createNextRound(roomCode) {
-  const roomSnap = await get(ref(db, `rooms/${roomCode}`));
-  const room = roomSnap.val();
-  if (!room) throw new Error('Sala no encontrada');
-  const song = await pickUnusedSong(room);
-  const nextRoundNumber = Number(room?.currentRound?.roundNumber || 0) + 1;
-  const patch = {
-    [`rooms/${roomCode}/meta/status`]: 'round_ready',
-    [`rooms/${roomCode}/currentRound`]: {
-      roundNumber: nextRoundNumber,
-      phase: 'round_ready',
-      songId: song.id,
-      songUrl: (song.url || '').trim(),
-      songTitle: (song.title || '').trim(),
-      correctYear: song.year,
-      timer: { duration: ROOM_TIMER_SECONDS, startedAt: null, endsAt: null, running: false },
-      answers: {},
-      results: {},
-    },
-    [`rooms/${roomCode}/usedSongIds/${song.id}`]: true,
-  };
-  await update(ref(db), patch);
+  const room = await readRoom(roomCode);
+  await loadRound(roomCode, room, nextRoundNumber(room));
+}
+
+// "Siguiente": solo avanza desde una ronda revelada, para que un doble toque no se salte una canción.
+export async function nextRoundStep(roomCode) {
+  const room = await readRoom(roomCode);
+  if (room?.meta?.status !== 'round_revealed') return;
+  await loadRound(roomCode, room, nextRoundNumber(room));
 }
 
 export async function startTimer(roomCode, room) {
@@ -134,9 +127,7 @@ function firstPlaceInfo(playersMap) {
 }
 
 export async function revealRound(roomCode) {
-  const roomSnap = await get(ref(db, `rooms/${roomCode}`));
-  const room = roomSnap.val();
-  if (!room) throw new Error('Sala no encontrada');
+  const room = await readRoom(roomCode);
   // Ya revelada (doble toque): no se vuelven a sumar los puntos.
   if (['round_revealed', 'match_finished'].includes(room?.meta?.status)) return;
   const results = buildRoundResults(room);
@@ -170,9 +161,7 @@ export async function revealRound(roomCode) {
 }
 
 export async function adjustRoundPoints(roomCode, playerId, delta) {
-  const roomSnap = await get(ref(db, `rooms/${roomCode}`));
-  const room = roomSnap.val();
-  if (!room) throw new Error('Sala no encontrada');
+  const room = await readRoom(roomCode);
   const result = room?.currentRound?.results?.[playerId];
   if (!result) throw new Error('No hay resultados de ronda');
   const newAdjustment = Number(result.manualAdjustment || 0) + delta;
@@ -183,30 +172,5 @@ export async function adjustRoundPoints(roomCode, playerId, delta) {
     [`rooms/${roomCode}/currentRound/results/${playerId}/manualAdjustment`]: newAdjustment,
     [`rooms/${roomCode}/currentRound/results/${playerId}/finalPoints`]: newFinal,
     [`rooms/${roomCode}/players/${playerId}/score`]: playerScore - previousFinal + newFinal,
-  });
-}
-
-export async function nextRoundStep(roomCode) {
-  const roomSnap = await get(ref(db, `rooms/${roomCode}`));
-  const room = roomSnap.val();
-  if (!room) throw new Error('Sala no encontrada');
-  // Solo avanza desde una ronda revelada, para que un doble toque no se salte una canción.
-  if (room?.meta?.status !== 'round_revealed') return;
-  const song = await pickUnusedSong(room);
-  const nextRoundNumber = Number(room?.currentRound?.roundNumber || 0) + 1;
-  await update(ref(db), {
-    [`rooms/${roomCode}/meta/status`]: 'round_ready',
-    [`rooms/${roomCode}/currentRound`]: {
-      roundNumber: nextRoundNumber,
-      phase: 'round_ready',
-      songId: song.id,
-      songUrl: (song.url || '').trim(),
-      songTitle: (song.title || '').trim(),
-      correctYear: song.year,
-      timer: { duration: ROOM_TIMER_SECONDS, startedAt: null, endsAt: null, running: false },
-      answers: {},
-      results: {},
-    },
-    [`rooms/${roomCode}/usedSongIds/${song.id}`]: true,
   });
 }
