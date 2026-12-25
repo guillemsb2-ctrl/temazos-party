@@ -23,7 +23,7 @@ Proyecto estático para Vercel con Firebase Realtime Database + Anonymous Auth.
 ## Firebase
 - Activa Anonymous Auth
 - Activa Realtime Database
-- Pega `firebase.rules.json` en Rules
+- Las reglas publicadas en la consola (Realtime Database → Reglas) deben ser las de `firebase.rules.json`. El código está escrito para esas reglas
 
 ## Vercel
 - Sube todos los archivos al repo

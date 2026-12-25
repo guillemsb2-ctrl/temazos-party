@@ -208,7 +208,7 @@ export function renderConfigView(container, { room, roomCode, onBack, onSaveSett
         <div class="mini-card"><span>Importadas activas</span><strong>${activeImported}</strong></div>
         <div class="mini-card"><span>Total importadas</span><strong>${totalImported}</strong></div>
         <div class="mini-card"><span>Duplicadas eliminadas</span><strong>${totalDuplicates}</strong></div>
-        <div class="mini-card"><span>Ya jugadas</span><strong>${Object.keys(room?.usedSongIds || {}).length}</strong></div>
+        <div class="mini-card"><span>Ya jugadas</span><strong>${Object.keys(room?.usedSongIds || {}).filter((key) => key !== '_reset').length}</strong></div>
       </div>
       ${warnings}
       <div class="summary-genre-list">${genreRows.join('')}</div>

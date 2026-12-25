@@ -1,9 +1,9 @@
-import { ensureAnonymousAuth, db, ref, get, set } from './firebase-client.js';
-import { renderHome, renderMyRooms, renderLobby, renderGame, showToast, setAuthPill } from './ui.js';
+import { ensureAnonymousAuth, refreshAuth, isPermissionDenied, db, ref, get, update } from './firebase-client.js';
+import { renderHome, renderMyRooms, renderLobby, renderGame, patchKeeping, showToast, setAuthPill } from './ui.js';
 import { renderConfigView } from './config-view.js';
 import { GENRE_META } from './songs-data.js';
-import { MODES, safeUpperRoom, readStorage, writeStorage, roomShareUrl, clamp } from './utils.js';
-import { createRoom, joinRoom, subscribeRoom, markPresence, leaveRoom, updateRoomSettings, resetScores, closeRoom, destroyRoom, removePlayer, renamePlayer } from './room-service.js';
+import { MODES, safeUpperRoom, readStorage, writeStorage, roomShareUrl, clamp, friendlyError } from './utils.js';
+import { createRoom, joinRoom, subscribeRoom, markPresence, cancelPresence, leaveRoom, updateRoomSettings, resetScores, closeRoom, destroyRoom, removePlayer, renamePlayer } from './room-service.js';
 import { startMatch, createNextRound, startTimer, submitGuess, revealRound, nextRoundStep, adjustRoundPoints, forceTimeUp } from './game-service.js';
 import { loadSavedPlaylists, parsePlaylistText, renderPlaylistEditor } from './playlist-editor.js';
 import { renderPromptBuilder } from './prompt-builder.js';
@@ -19,20 +19,70 @@ const state = {
   roomUnsub: null,
   timerTick: null,
   remainingSeconds: 35,
-  currentView: 'home',
+  currentView: null,
   joining: false,
+  authPromise: null,
+  lobbyPinnedPhase: null,
+  renderTimer: null,
 };
+
+const AUTH_ATTEMPTS = 3;
 
 async function boot() {
   bindVisibilityLeave();
-  state.authUser = await ensureAnonymousAuth();
-  setAuthPill('Firebase OK');
+  // La portada se pinta ya, sin esperar a Firebase, para que nunca quede la pantalla vacía.
   renderHomeView();
-  autoJoinFromUrl();
+  if (await connectAuth()) {
+    loadMyRooms();
+    autoJoinFromUrl();
+  }
+}
+
+// Inicia la sesión anónima con reintentos. Devuelve true si hay sesión.
+async function connectAuth() {
+  if (state.authUser) return true;
+  if (state.authPromise) return state.authPromise;
+  state.authPromise = (async () => {
+    setAuthPill('Conectando…');
+    for (let attempt = 1; attempt <= AUTH_ATTEMPTS; attempt += 1) {
+      try {
+        state.authUser = await ensureAnonymousAuth();
+        setAuthPill('Conectado');
+        return true;
+      } catch (error) {
+        console.error('Auth attempt failed:', error);
+        if (attempt < AUTH_ATTEMPTS) await new Promise((resolve) => setTimeout(resolve, 700 * attempt));
+      }
+    }
+    setAuthPill('Sin conexión');
+    showToast('No se pudo conectar. Revisa tu internet y vuelve a intentarlo.');
+    return false;
+  })();
+  try {
+    return await state.authPromise;
+  } finally {
+    state.authPromise = null;
+  }
+}
+
+// Pinta una vista. Si es la misma que ya se veía, la página se queda donde estaba
+// en vez de saltar; si es una vista nueva, sube arriba del todo.
+function renderView(viewName, render) {
+  const view = document.getElementById('main-view');
+  const sameView = state.currentView === viewName;
+  const scrollY = window.scrollY;
+  view.style.minHeight = sameView ? `${view.offsetHeight}px` : '';
+  state.currentView = viewName;
+  render();
+  view.style.minHeight = '';
+  window.scrollTo(0, sameView ? scrollY : 0);
 }
 
 function renderHomeView() {
-  state.currentView = 'home';
+  renderView('home', paintHomeView);
+}
+
+function paintHomeView() {
   const inviteRoomCode = getRequestedRoomCode();
   renderHome({
     selectedMode: state.selectedMode,
@@ -55,7 +105,6 @@ function renderHomeView() {
       joinBtn.classList.remove('secondary');
       joinBtn.classList.add('primary');
     }
-    document.getElementById('home-name').focus();
   }
 
   document.getElementById('btn-create-room').addEventListener('click', handleCreateRoom);
@@ -67,7 +116,8 @@ function renderHomeView() {
     button.addEventListener('click', () => {
       state.selectedMode = button.dataset.mode;
       writeStorage('temazos.ui.mode', state.selectedMode);
-      renderHomeView();
+      // Solo se cambia el botón marcado: repintar la portada borraba el nombre escrito y movía la página.
+      document.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('active', b.dataset.mode === state.selectedMode));
     });
   });
   document.querySelectorAll('[data-genre]').forEach((button) => {
@@ -80,7 +130,7 @@ function renderHomeView() {
       }
       if (!state.selectedGenres.length) state.selectedGenres = ['pop'];
       writeStorage('temazos.ui.genres', state.selectedGenres);
-      renderHomeView();
+      document.querySelectorAll('[data-genre]').forEach((b) => b.classList.toggle('active', state.selectedGenres.includes(b.dataset.genre)));
     });
   });
 
@@ -115,7 +165,7 @@ function renderHomeView() {
 
 async function loadMyRooms() {
   const myRoomCodes = readStorage('temazos.myRooms', []);
-  if (!myRoomCodes.length) return;
+  if (!myRoomCodes.length || !state.authUser) return;
 
   const results = await Promise.allSettled(
     myRoomCodes.slice(-10).map(async (code) => {
@@ -127,6 +177,7 @@ async function loadMyRooms() {
     .filter((r) => r.status === 'fulfilled' && r.value)
     .map((r) => r.value);
 
+  if (state.currentView !== 'home') return;
   renderMyRooms(myRooms);
 
   document.querySelectorAll('[data-room-code]').forEach((btn) => {
@@ -152,11 +203,12 @@ async function loadMyRooms() {
       const code = btn.dataset.deleteRoom;
       if (!code) return;
       if (!confirm('¿Seguro que quieres borrar esta sala? Esta acción no se puede deshacer.')) return;
-      await destroyRoom(code);
+      const outcome = await destroyRoom(code);
       const myRoomCodes = readStorage('temazos.myRooms', []);
       writeStorage('temazos.myRooms', myRoomCodes.filter((c) => c !== code));
-      showToast('Sala borrada');
-      loadMyRooms();
+      showToast(outcome === 'deleted' ? 'Sala borrada' : 'Sala cerrada y quitada de tu lista');
+      btn.closest('.my-room-row')?.remove();
+      if (!document.querySelector('.my-room-row')) renderMyRooms([]);
     }));
   });
 }
@@ -164,14 +216,16 @@ async function loadMyRooms() {
 /* ── VIEW: LOBBY ── */
 
 function showLobbyView() {
-  state.currentView = 'lobby';
-  document.getElementById('phase-pill').textContent = 'LOBBY';
-  renderLobby({
-    room: state.room,
-    currentPlayerId: state.playerId,
-    isModerator: isModerator(),
+  if (!state.room) return;
+  renderView('lobby', () => {
+    document.getElementById('phase-pill').textContent = 'LOBBY';
+    renderLobby({
+      room: state.room,
+      currentPlayerId: state.playerId,
+      isModerator: isModerator(),
+    });
+    bindLobbyEvents();
   });
-  bindLobbyEvents();
 }
 
 function bindLobbyEvents() {
@@ -192,6 +246,7 @@ function bindLobbyEvents() {
 
   document.getElementById('btn-start-match')?.addEventListener('click', async () => runSafe(async () => {
     await syncPlaylistsToRoom(state.roomCode);
+    state.lobbyPinnedPhase = null;
     await startMatch(state.roomCode);
     showToast('Partida iniciada');
     showGameView();
@@ -214,23 +269,21 @@ function bindLobbyEvents() {
   document.getElementById('btn-destroy-room')?.addEventListener('click', async () => runSafe(async () => {
     if (!confirm('¿Seguro que quieres borrar esta sala? Esta acción no se puede deshacer.')) return;
     const code = state.roomCode;
-    await destroyRoom(code);
+    const outcome = await destroyRoom(code);
     const myRoomCodes = readStorage('temazos.myRooms', []);
     writeStorage('temazos.myRooms', myRoomCodes.filter((c) => c !== code));
-    showToast('Sala borrada');
-    state.room = null;
-    state.roomCode = null;
-    state.playerId = null;
-    state.moderatorToken = null;
-    if (state.roomUnsub) { state.roomUnsub(); state.roomUnsub = null; }
-    renderHomeView();
+    exitRoom();
+    showToast(outcome === 'deleted' ? 'Sala borrada' : 'Sala cerrada y quitada de tu lista');
   }));
 }
 
 /* ── VIEW: CONFIG ── */
 
 function showConfigView() {
-  state.currentView = 'config';
+  renderView('config', paintConfigView);
+}
+
+function paintConfigView() {
   document.getElementById('phase-pill').textContent = 'CONFIG';
   const view = document.getElementById('main-view');
   renderConfigView(view, {
@@ -273,13 +326,14 @@ async function syncPlaylistsToRoom(roomCode) {
     for (const song of valid) {
       // Deduplicate by URL: same URL across genres = same song, keep first occurrence
       const trimmedUrl = (song.url || '').trim();
-      if (!trimmedUrl || seenUrls.has(trimmedUrl)) continue;
+      // Límites de las reglas: URL hasta 500 caracteres y título hasta 300.
+      if (!trimmedUrl || trimmedUrl.length > 500 || seenUrls.has(trimmedUrl)) continue;
       seenUrls.add(trimmedUrl);
       const songKey = importSongKey(genreKey, trimmedUrl);
       songs[songKey] = {
         id: songKey,
         url: trimmedUrl,
-        title: (song.title || '').trim(),
+        title: (song.title || '').trim().slice(0, 300),
         year: Number(song.year),
         genre: genreKey,
         addedAt: Date.now(),
@@ -287,33 +341,63 @@ async function syncPlaylistsToRoom(roomCode) {
     }
   }
 
-  await set(ref(db, `rooms/${roomCode}/customSongs`), Object.keys(songs).length ? songs : null);
+  // Las reglas de Firebase solo dejan escribir canción a canción, no la lista entera.
+  const snap = await get(ref(db, `rooms/${roomCode}/customSongs`));
+  const existing = snap.val() || {};
+  const patch = {};
+  Object.keys(existing).forEach((songKey) => {
+    if (!songs[songKey]) patch[`rooms/${roomCode}/customSongs/${songKey}`] = null;
+  });
+  Object.entries(songs).forEach(([songKey, song]) => {
+    const old = existing[songKey];
+    if (old && old.url === song.url && old.title === song.title && old.year === song.year && old.genre === song.genre) return;
+    patch[`rooms/${roomCode}/customSongs/${songKey}`] = song;
+  });
+  if (Object.keys(patch).length) await update(ref(db), patch);
 }
 
 /* ── VIEW: GAME ── */
 
 function showGameView() {
-  state.currentView = 'game';
+  if (!state.room) return;
+  renderView('game', paintGameView);
+  watchTimer(state.room);
+}
 
-  const prevInput = document.getElementById('guess-input');
-  const savedValue = prevInput?.value || '';
-  const hadFocus = prevInput && document.activeElement === prevInput;
-
-  renderGame({
+function paintGameView() {
+  const view = document.getElementById('main-view');
+  const gameProps = {
     room: state.room,
     currentPlayerId: state.playerId,
     isModerator: isModerator(),
     remainingSeconds: computeRemainingSeconds(state.room),
-  });
-  bindGameEvents();
-  watchTimer(state.room);
+  };
+  const roundNumber = String(state.room?.currentRound?.roundNumber || 0);
+  const prevInput = document.getElementById('guess-input');
+  const sameRound = view.dataset.round === roundNumber;
+  const savedValue = sameRound ? (prevInput?.value || '') : '';
+  const isTyping = Boolean(prevInput && document.activeElement === prevInput);
+  view.dataset.round = roundNumber;
 
-  if (savedValue || hadFocus) {
-    const newInput = document.getElementById('guess-input');
-    if (newInput && !newInput.disabled) {
-      newInput.value = savedValue;
-      if (hadFocus) newInput.focus();
+  // Si el jugador está escribiendo el año, se actualiza todo menos ese campo.
+  // Así el iPhone no cierra el teclado ni mueve la página cuando otro jugador responde.
+  if (isTyping && sameRound) {
+    const draft = document.createElement('div');
+    renderGame({ ...gameProps, target: draft });
+    const draftInput = draft.querySelector('#guess-input');
+    if (draftInput && !draftInput.disabled && patchKeeping(view, draft, prevInput, draftInput)) {
+      bindGameEvents();
+      return;
     }
+  }
+
+  renderGame(gameProps);
+  bindGameEvents();
+
+  const newInput = document.getElementById('guess-input');
+  if (newInput && !newInput.disabled) {
+    if (savedValue) newInput.value = savedValue;
+    if (isTyping && sameRound) newInput.focus({ preventScroll: true });
   }
 }
 
@@ -321,10 +405,17 @@ function bindGameEvents() {
   document.getElementById('btn-submit-guess')?.addEventListener('click', handleSubmitGuess);
   document.getElementById('btn-share-room')?.addEventListener('click', handleShareRoom);
   document.getElementById('btn-copy-link')?.addEventListener('click', handleCopyLink);
-  document.getElementById('guess-input')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') handleSubmitGuess(); });
+  // Se asigna (no se añade) porque el campo puede conservarse entre repintados.
+  const guessInput = document.getElementById('guess-input');
+  if (guessInput) guessInput.onkeydown = (e) => { if (e.key === 'Enter') handleSubmitGuess(); };
 
-  document.getElementById('btn-back-lobby')?.addEventListener('click', () => showLobbyView());
-  document.getElementById('btn-back-lobby-mod')?.addEventListener('click', () => showLobbyView());
+  // El lobby se queda a la vista hasta que cambie la fase de la partida.
+  const backToLobby = () => {
+    state.lobbyPinnedPhase = `${state.room?.meta?.status || 'lobby'}:${state.room?.currentRound?.roundNumber || 0}`;
+    showLobbyView();
+  };
+  document.getElementById('btn-back-lobby')?.addEventListener('click', backToLobby);
+  document.getElementById('btn-back-lobby-mod')?.addEventListener('click', backToLobby);
   document.getElementById('btn-open-song-player')?.addEventListener('click', () => openSongLink());
 
   if (!isModerator()) return;
@@ -376,6 +467,7 @@ async function handleCreateRoom() {
   if (!playerName) return failName();
   state.joining = true;
   try {
+    if (!(await connectAuth())) return;
     writeStorage('temazos.profile', { name: playerName });
     const { roomCode, playerId, moderatorToken } = await createRoom({
       playerName,
@@ -397,7 +489,7 @@ async function handleCreateRoom() {
     connectToRoom(roomCode);
   } catch (err) {
     console.error(err);
-    showToast(err?.message || 'Error al crear sala');
+    showToast(friendlyError(err, 'Error al crear sala'));
   } finally {
     state.joining = false;
   }
@@ -411,6 +503,7 @@ async function handleJoinRoom() {
   if (!roomCode) return showToast('Pon un código de sala');
   state.joining = true;
   try {
+    if (!(await connectAuth())) return;
     writeStorage('temazos.profile', { name: playerName });
     const { playerId, moderatorToken } = await joinRoom({ roomCode, authUid: state.authUser.uid, playerName });
     state.roomCode = roomCode;
@@ -419,26 +512,61 @@ async function handleJoinRoom() {
     connectToRoom(roomCode);
   } catch (err) {
     console.error(err);
-    showToast(err?.message || 'Error al unirse');
+    showToast(friendlyError(err, 'Error al unirse'));
   } finally {
     state.joining = false;
   }
 }
 
-function connectToRoom(roomCode) {
+// Sale de la sala actual y vuelve a la portada.
+function exitRoom() {
+  if (state.roomUnsub) { state.roomUnsub(); state.roomUnsub = null; }
+  clearInterval(state.timerTick);
+  clearTimeout(state.renderTimer);
+  state.room = null;
+  state.roomCode = null;
+  state.playerId = null;
+  state.moderatorToken = null;
+  state.lobbyPinnedPhase = null;
+  history.replaceState({}, '', window.location.pathname);
+  renderHomeView();
+  loadMyRooms();
+}
+
+const MAX_RESUBSCRIBES = 3;
+
+function connectToRoom(roomCode, resubscribes = 0) {
   if (state.roomUnsub) state.roomUnsub();
   state.roomCode = roomCode;
   history.replaceState({}, '', roomShareUrl(roomCode));
 
   let presenceMarked = false;
-  let renderTimer = null;
   let lastRoomJson = '';
+  let gotData = false;
+
+  // Si Firebase corta la escucha (sesión caducada al volver de segundo plano),
+  // se renueva la sesión y se vuelve a escuchar en vez de dejar la sala congelada.
+  const handleSubscriptionError = async (error) => {
+    console.error('Room subscription failed:', error);
+    if (state.roomCode !== roomCode) return;
+    const retriesUsed = gotData ? 0 : resubscribes;
+    if (isPermissionDenied(error) && retriesUsed < MAX_RESUBSCRIBES) {
+      try {
+        await refreshAuth();
+        if (state.roomCode === roomCode) connectToRoom(roomCode, retriesUsed + 1);
+        return;
+      } catch (refreshError) {
+        console.error('Auth refresh failed:', refreshError);
+      }
+    }
+    showToast(friendlyError(error, 'Se perdió la conexión con la sala'));
+  };
 
   state.roomUnsub = subscribeRoom(roomCode, (room) => {
+    gotData = true;
     if (!room) {
       showToast('La sala ya no existe');
-      state.room = null;
-      renderHomeView();
+      exitRoom();
       return;
     }
     state.room = room;
@@ -448,7 +576,16 @@ function connectToRoom(roomCode) {
       state.moderatorToken = saved?.moderatorToken || null;
     }
 
-    if (state.playerId && !presenceMarked) {
+    // Expulsado por el moderador: sale a la portada. Si se quedara, su móvil
+    // volvería a escribir en la sala y aparecería un jugador fantasma sin nombre.
+    if (state.playerId && presenceMarked && !room.players?.[state.playerId]) {
+      cancelPresence(roomCode, state.playerId);
+      showToast('El moderador te ha sacado de la sala');
+      exitRoom();
+      return;
+    }
+
+    if (state.playerId && !presenceMarked && room.players?.[state.playerId]) {
       presenceMarked = true;
       markPresence(roomCode, state.playerId);
     }
@@ -457,8 +594,9 @@ function connectToRoom(roomCode) {
     if (fingerprint === lastRoomJson) return;
     lastRoomJson = fingerprint;
 
-    clearTimeout(renderTimer);
-    renderTimer = setTimeout(() => {
+    clearTimeout(state.renderTimer);
+    state.renderTimer = setTimeout(() => {
+      if (state.roomCode !== roomCode || !state.room) return;
       const status = room?.meta?.status || 'lobby';
       const isGameActive = ['round_ready', 'round_timer_running', 'round_time_up', 'round_revealed', 'match_finished'].includes(status);
 
@@ -466,13 +604,16 @@ function connectToRoom(roomCode) {
         return;
       }
 
-      if (isGameActive) {
+      const phaseKey = `${status}:${room?.currentRound?.roundNumber || 0}`;
+      if (state.lobbyPinnedPhase && state.lobbyPinnedPhase !== phaseKey) state.lobbyPinnedPhase = null;
+
+      if (isGameActive && !state.lobbyPinnedPhase) {
         showGameView();
       } else {
         showLobbyView();
       }
     }, 80);
-  });
+  }, handleSubscriptionError);
 }
 
 function roomFingerprint(room, playerId) {
@@ -498,14 +639,14 @@ function watchTimer(room) {
   const timer = room?.currentRound?.timer || {};
   state.remainingSeconds = computeRemainingSeconds(room);
   if (meta.status !== 'round_timer_running' || !timer.endsAt) return;
-  state.timerTick = setInterval(async () => {
+  state.timerTick = setInterval(() => {
     state.remainingSeconds = computeRemainingSeconds(state.room);
     const display = document.getElementById('timer-display');
     if (display) display.textContent = String(state.remainingSeconds);
     if (state.remainingSeconds <= 0) {
       clearInterval(state.timerTick);
       if (isModerator()) {
-        await forceTimeUp(state.roomCode, state.room);
+        forceTimeUp(state.roomCode, state.room).catch((error) => console.warn('forceTimeUp failed:', error?.message));
       }
     }
   }, 500);
@@ -513,8 +654,8 @@ function watchTimer(room) {
 
 async function handleSubmitGuess() {
   const input = document.getElementById('guess-input');
-  const guessYear = Number(input.value);
-  if (!guessYear) return showToast('Escribe un año válido');
+  const guessYear = Number(input?.value);
+  if (!Number.isInteger(guessYear) || guessYear < 1900 || guessYear > 2099) return showToast('Escribe un año entre 1900 y 2099');
   await runSafe(async () => {
     await submitGuess(state.roomCode, state.playerId, guessYear, state.room);
     showToast('Respuesta enviada');
@@ -614,6 +755,15 @@ function autoJoinFromUrl() {
   if (storedName) {
     document.getElementById('home-name').value = storedName;
   }
+
+  // Si este móvil ya estaba dentro de la sala (recarga, o Safari cerró la pestaña al
+  // ir a escuchar la canción), vuelve a entrar solo en vez de dejarlo en la portada.
+  const identity = readStorage(`temazos.identity.${code}`, null);
+  const name = storedName || identity?.playerName || '';
+  if (identity?.playerId && name) {
+    document.getElementById('home-name').value = name;
+    handleJoinRoom();
+  }
 }
 
 function clearGuessInput() {
@@ -626,16 +776,19 @@ async function runSafe(fn) {
     await fn();
   } catch (error) {
     console.error(error);
-    showToast(error?.message || 'Ha ocurrido un error');
+    showToast(friendlyError(error));
   }
 }
 
 function bindVisibilityLeave() {
-  window.addEventListener('beforeunload', () => {
-    if (state.roomCode && state.playerId) leaveRoom(state.roomCode, state.playerId);
-  });
+  // iPhone no lanza beforeunload; pagehide sí.
+  const leave = () => {
+    if (state.roomCode && state.playerId && state.room?.players?.[state.playerId]) leaveRoom(state.roomCode, state.playerId);
+  };
+  window.addEventListener('beforeunload', leave);
+  window.addEventListener('pagehide', leave);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && state.roomCode && state.playerId) {
+    if (document.visibilityState === 'visible' && state.roomCode && state.playerId && state.room?.players?.[state.playerId]) {
       markPresence(state.roomCode, state.playerId);
     }
   });
@@ -643,6 +796,6 @@ function bindVisibilityLeave() {
 
 boot().catch((error) => {
   console.error(error);
-  setAuthPill('Error Firebase');
-  showToast('No se pudo iniciar la app');
+  setAuthPill('Error');
+  showToast('No se pudo iniciar el juego. Recarga la página.');
 });
