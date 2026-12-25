@@ -8,6 +8,7 @@ import { startMatch, createNextRound, startTimer, submitGuess, revealRound, next
 import { renderPlaylistEditor } from './playlist-editor.js';
 import { syncPlaylistsToRoom } from './playlist-sync.js';
 import { renderPromptBuilder } from './prompt-builder.js';
+import { searchQueryFromUrl, cachedVideoId, findVideoId, searchFailure, getYoutubeKey, setYoutubeKey } from './youtube-search.js';
 import { videoIdFromUrl, showSong, showLinkOnly, hideSong, playSong, toggleSong, canPlayHere, songPlayerStatus, onSongPlayerChange } from './youtube-player.js';
 
 const state = {
@@ -29,6 +30,7 @@ const state = {
   busy: false,
   lobbyPinnedPhase: null,
   renderTimer: null,
+  songQuery: null,
 };
 
 const AUTH_ATTEMPTS = 3;
@@ -243,6 +245,8 @@ function paintHomeView() {
       onSave: () => { showToast('Lista guardada en local'); },
     });
   }
+
+  document.getElementById('btn-home-youtube-key')?.addEventListener('click', askYoutubeKey);
 
   const homePromptBuilder = document.getElementById('home-prompt-builder');
   if (homePromptBuilder) {
@@ -800,6 +804,7 @@ const SONG_STATUS_TEXT = {
 function bindSongDock() {
   document.getElementById('btn-dock-toggle')?.addEventListener('click', () => toggleSong());
   document.getElementById('btn-open-song')?.addEventListener('click', () => openSongLink());
+  document.getElementById('btn-youtube-key')?.addEventListener('click', askYoutubeKey);
   onSongPlayerChange(paintSongDock);
 }
 
@@ -808,11 +813,40 @@ function syncSongDock() {
   const status = state.room?.meta?.status;
   const roundOn = ['round_ready', 'round_timer_running', 'round_time_up', 'round_revealed'].includes(status);
   const songUrl = roundOn && isModerator() ? (state.room?.currentRound?.songUrl || '') : '';
-  const videoId = videoIdFromUrl(songUrl);
-  if (videoId) showSong(videoId);
-  else if (songUrl) showLinkOnly();
-  else hideSong();
+  const query = searchQueryFromUrl(songUrl);
+  const videoId = videoIdFromUrl(songUrl) || (query && cachedVideoId(query));
+  state.songQuery = videoId ? null : query;
+  if (videoId) {
+    showSong(videoId);
+  } else if (songUrl) {
+    showLinkOnly();
+    // Enlace de búsqueda (listas hechas con IA): se busca el vídeo y, si aparece, se carga.
+    if (query) {
+      findVideoId(query).then((found) => {
+        const stillSameSong = state.currentView === 'game' && state.room?.currentRound?.songUrl === songUrl;
+        if (stillSameSong && found) syncSongDock();
+        else if (stillSameSong) paintSongDock();
+      });
+    }
+  } else {
+    hideSong();
+  }
   paintSongDock();
+}
+
+const SEARCH_FAILURE_TEXT = {
+  'no-key': 'Para que tus canciones suenen aquí, añade tu clave de YouTube.',
+  'bad-key': 'YouTube no ha aceptado la clave o se ha agotado el cupo de hoy. Abre la canción aparte.',
+  'not-found': 'No encuentro esta canción en YouTube. Ábrela aparte.',
+  network: 'Sin conexión con YouTube. Abre la canción aparte.',
+};
+
+function askYoutubeKey() {
+  const key = prompt('Pega aquí tu clave de YouTube (se guarda solo en este móvil):', getYoutubeKey());
+  if (key === null) return;
+  setYoutubeKey(key);
+  showToast(key.trim() ? 'Clave guardada' : 'Clave borrada');
+  if (state.currentView === 'game') syncSongDock();
 }
 
 function paintSongDock() {
@@ -822,7 +856,12 @@ function paintSongDock() {
   const text = document.getElementById('song-dock-status');
   if (!dock || !toggle || !text) return;
   dock.classList.toggle('has-error', status === 'error' || status === 'link');
-  text.textContent = SONG_STATUS_TEXT[status] || '';
+  const failure = status === 'link' && state.songQuery ? searchFailure(state.songQuery) : null;
+  text.textContent = (status === 'link' && state.songQuery
+    ? (SEARCH_FAILURE_TEXT[failure] || 'Buscando la canción en YouTube…')
+    : SONG_STATUS_TEXT[status]) || '';
+  const keyButton = document.getElementById('btn-youtube-key');
+  if (keyButton) keyButton.hidden = failure !== 'no-key' && failure !== 'bad-key';
   toggle.hidden = !canPlayHere();
   toggle.textContent = status === 'playing' ? '⏸️ Pausar' : '▶️ Sonar';
   const startButton = document.getElementById('btn-start-timer');
