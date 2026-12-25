@@ -23,6 +23,8 @@ const state = {
   currentView: null,
   joining: false,
   authPromise: null,
+  pendingRender: null,
+  renderedPhase: null,
   busy: false,
   lobbyPinnedPhase: null,
   renderTimer: null,
@@ -32,6 +34,8 @@ const AUTH_ATTEMPTS = 3;
 
 async function boot() {
   bindVisibilityLeave();
+  watchGestures();
+  watchGuessBlur();
   // Al recuperar la conexión, el jugador vuelve a marcarse como conectado.
   onReconnect(() => {
     if (state.roomCode && state.playerId && state.room?.players?.[state.playerId]) {
@@ -79,11 +83,86 @@ function renderView(viewName, render) {
   const view = document.getElementById('main-view');
   const sameView = state.currentView === viewName;
   const scrollY = window.scrollY;
+  const anchor = sameView ? pickScrollAnchor(view) : null;
   view.style.minHeight = sameView ? `${view.offsetHeight}px` : '';
   state.currentView = viewName;
   render();
   view.style.minHeight = '';
-  window.scrollTo(0, sameView ? scrollY : 0);
+
+  if (!sameView) {
+    if (window.scrollY !== 0) window.scrollTo(0, 0);
+    return;
+  }
+  // Safari no compensa cuando cambia el alto de lo que hay por encima (por ejemplo, entra
+  // un jugador y la lista crece): se recoloca la página para que lo que se estaba mirando
+  // siga en el mismo sitio. Si nada se ha movido, no se toca el scroll.
+  const anchorNode = anchor && document.getElementById(anchor.id);
+  if (anchorNode) {
+    const shift = anchorNode.getBoundingClientRect().top - anchor.top;
+    if (Math.abs(shift) > 1) window.scrollBy(0, shift);
+  } else if (Math.abs(window.scrollY - scrollY) > 1) {
+    window.scrollTo(0, scrollY);
+  }
+}
+
+// Elementos que existen antes y después de repintar y sirven de referencia para el scroll.
+const SCROLL_ANCHOR_IDS = [
+  'guess-input', 'timer-display', 'players-list', 'btn-start-match', 'btn-resume-match',
+  'btn-new-round', 'qr-box', 'btn-share-room', 'config-btn-back',
+];
+
+// Devuelve el elemento de referencia que el jugador tiene a la vista (o donde está escribiendo).
+function pickScrollAnchor(view) {
+  const active = document.activeElement;
+  if (active?.id && view.contains(active)) {
+    return { id: active.id, top: active.getBoundingClientRect().top };
+  }
+  for (const id of SCROLL_ANCHOR_IDS) {
+    const node = document.getElementById(id);
+    if (!node) continue;
+    const rect = node.getBoundingClientRect();
+    if (rect.bottom > 0 && rect.top < window.innerHeight) return { id, top: rect.top };
+  }
+  return null;
+}
+
+// Mientras el jugador tiene el dedo en la pantalla o la página sigue deslizándose, no se
+// repinta: cambiar el contenido bajo el dedo corta el gesto en iPhone y la página salta.
+const gesture = { touching: false, lastScrollAt: 0 };
+const SCROLL_SETTLE_MS = 200;
+const MAX_RENDER_WAIT_MS = 2500;
+
+function watchGestures() {
+  const passive = { passive: true };
+  window.addEventListener('touchstart', () => { gesture.touching = true; }, passive);
+  window.addEventListener('touchend', () => { gesture.touching = false; }, passive);
+  window.addEventListener('touchcancel', () => { gesture.touching = false; }, passive);
+  window.addEventListener('scroll', () => { gesture.lastScrollAt = Date.now(); }, passive);
+}
+
+// Fase de la partida: estado y número de ronda.
+function currentPhaseKey() {
+  return `${state.room?.meta?.status || 'lobby'}:${state.room?.currentRound?.roundNumber || 0}`;
+}
+
+function isTypingGuess() {
+  const input = document.getElementById('guess-input');
+  return Boolean(input && document.activeElement === input);
+}
+
+// Al salir del campo del año se pinta lo que quedó pendiente mientras se escribía.
+function watchGuessBlur() {
+  document.addEventListener('focusout', (event) => {
+    if (event.target?.id !== 'guess-input' || !state.pendingRender) return;
+    const render = state.pendingRender;
+    state.pendingRender = null;
+    clearTimeout(state.renderTimer);
+    state.renderTimer = setTimeout(render, 120);
+  });
+}
+
+function userIsScrolling() {
+  return gesture.touching || Date.now() - gesture.lastScrollAt < SCROLL_SETTLE_MS;
 }
 
 function renderHomeView() {
@@ -222,6 +301,7 @@ async function loadMyRooms() {
 
 function showLobbyView() {
   if (!state.room) return;
+  state.renderedPhase = currentPhaseKey();
   renderView('lobby', () => {
     document.getElementById('phase-pill').textContent = 'LOBBY';
     renderLobby({
@@ -323,6 +403,7 @@ function paintConfigView() {
 
 function showGameView() {
   if (!state.room) return;
+  state.renderedPhase = currentPhaseKey();
   renderView('game', paintGameView);
   watchTimer(state.room);
   lockAnswerIfTimeUp();
@@ -375,7 +456,7 @@ function bindGameEvents() {
 
   // El lobby se queda a la vista hasta que cambie la fase de la partida.
   const backToLobby = () => {
-    state.lobbyPinnedPhase = `${state.room?.meta?.status || 'lobby'}:${state.room?.currentRound?.roundNumber || 0}`;
+    state.lobbyPinnedPhase = currentPhaseKey();
     showLobbyView();
   };
   document.getElementById('btn-back-lobby')?.addEventListener('click', backToLobby);
@@ -499,6 +580,8 @@ function exitRoom() {
   state.playerId = null;
   state.moderatorToken = null;
   state.lobbyPinnedPhase = null;
+  state.pendingRender = null;
+  state.renderedPhase = null;
   history.replaceState({}, '', window.location.pathname);
   renderHomeView();
   loadMyRooms();
@@ -566,24 +649,38 @@ function connectToRoom(roomCode, resubscribes = 0) {
     lastRoomJson = fingerprint;
 
     clearTimeout(state.renderTimer);
-    state.renderTimer = setTimeout(() => {
+    const renderRoom = (waited = 0) => {
       if (state.roomCode !== roomCode || !state.room) return;
-      const status = room?.meta?.status || 'lobby';
+      if (userIsScrolling() && waited < MAX_RENDER_WAIT_MS) {
+        state.renderTimer = setTimeout(() => renderRoom(waited + SCROLL_SETTLE_MS), SCROLL_SETTLE_MS);
+        return;
+      }
+      const status = state.room?.meta?.status || 'lobby';
       const isGameActive = ['round_ready', 'round_timer_running', 'round_time_up', 'round_revealed', 'match_finished'].includes(status);
 
       if (state.currentView === 'config') {
         return;
       }
 
-      const phaseKey = `${status}:${room?.currentRound?.roundNumber || 0}`;
+      const phaseKey = currentPhaseKey();
       if (state.lobbyPinnedPhase && state.lobbyPinnedPhase !== phaseKey) state.lobbyPinnedPhase = null;
+
+      // Mientras el jugador escribe el año no se repinta nada (salvo que cambie la fase):
+      // en iPhone, tocar la página con el teclado abierto hace que la pantalla se mueva sola.
+      // Lo pendiente se pinta en cuanto suelta el campo.
+      if (isTypingGuess() && state.renderedPhase === phaseKey) {
+        state.pendingRender = renderRoom;
+        return;
+      }
+      state.pendingRender = null;
 
       if (isGameActive && !state.lobbyPinnedPhase) {
         showGameView();
       } else {
         showLobbyView();
       }
-    }, 80);
+    };
+    state.renderTimer = setTimeout(renderRoom, 80);
   }, handleSubscriptionError);
 }
 
@@ -592,7 +689,7 @@ function roomFingerprint(room, playerId) {
   const round = room?.currentRound || {};
   const players = room?.players || {};
   return JSON.stringify({
-    s: meta.status, m: meta.mode, t: meta.targetScore, tb: meta.isTieBreak,
+    s: meta.status, mo: meta.moderatorId, m: meta.mode, t: meta.targetScore, tb: meta.isTieBreak,
     cl: meta.closed, ag: meta.activeGenres,
     rn: round.roundNumber, ph: round.phase, si: round.songId,
     st: round.songTitle, cy: round.correctYear,
@@ -631,6 +728,8 @@ async function handleSubmitGuess() {
   if (!Number.isInteger(guessYear) || guessYear < 1900 || guessYear > 2099) return showToast('Escribe un año entre 1900 y 2099');
   await runSafe(async () => {
     await submitGuess(state.roomCode, state.playerId, guessYear, state.room);
+    // Cierra el teclado y deja que la pantalla se actualice con la respuesta.
+    input.blur();
     showToast('Respuesta enviada');
   });
 }

@@ -645,3 +645,10 @@ html { overflow-anchor: none; }
 }
 .invite-mode .home-grid { margin-top: 0; }
 .invite-mode .home-grid .field-block { margin-top: 0; }
+
+/* Móvil: la respuesta va arriba y el ranking debajo. Así, cuando entra un jugador y el
+   ranking crece, no empuja hacia abajo el campo donde se escribe el año. */
+@media (max-width: 719px) {
+  .grid-two .player-action-card { order: -1; }
+  .players-card, .player-action-card { min-height: 0; }
+}
