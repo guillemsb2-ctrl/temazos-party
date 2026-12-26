@@ -133,6 +133,18 @@ export function toggleSong() {
   return true;
 }
 
+// Adelanta o retrocede la canción los segundos indicados.
+export function seekSong(deltaSeconds) {
+  if (!canPlayHere()) return false;
+  try {
+    const now = Number(player.getCurrentTime()) || 0;
+    player.seekTo(Math.max(0, now + deltaSeconds), true);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // La canción no es un vídeo de YouTube (por ejemplo, un enlace de búsqueda o de otra web):
 // se enseña solo el botón para abrirla aparte.
 export function showLinkOnly() {

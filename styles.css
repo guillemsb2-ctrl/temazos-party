@@ -749,3 +749,17 @@ details.config-card > summary { list-style-position: inside; }
 @media (max-width: 480px) {
   .song-dock-video, .song-dock-video iframe { width: 160px; height: 90px; }
 }
+
+/* Super ronda y corrección de puntos */
+.super-banner {
+  margin-bottom: 10px; padding: 10px 12px; border-radius: 14px; text-align: center;
+  font-family: 'Bebas Neue', cursive; font-size: 28px; letter-spacing: 3px; color: var(--gold);
+  border: 1px solid rgba(255,230,0,.5); background: rgba(255,230,0,.1);
+  box-shadow: 0 0 24px rgba(255,230,0,.2); animation: invite-pulse 2s ease-in-out infinite;
+}
+.super-banner span { display: block; font-family: 'Space Mono', monospace; font-size: 12px; letter-spacing: 0; color: var(--text); }
+.round-card.is-super { border-color: rgba(255,230,0,.45); }
+.adjust-card { border-color: rgba(255,45,120,.2); }
+.song-dock-seek { display: flex; gap: 6px; }
+.song-dock-seek[hidden] { display: none; }
+.song-dock-seek .btn { padding: 9px 8px; font-size: 15px; }

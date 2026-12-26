@@ -6,13 +6,27 @@ export const MODES = {
 
 export const ROOM_TIMER_SECONDS = 35;
 
+// Super ronda: cada 5 rondas, acertar el año exacto vale 5 puntos. Es una opción de la sala
+// que el moderador activa o quita; si no la ha tocado, viene activada en el modo Liga.
+export const SUPER_ROUND_EVERY = 5;
+export const SUPER_ROUND_POINTS = 5;
+
+export function superRoundsEnabled(meta = {}) {
+  return typeof meta.superRounds === 'boolean' ? meta.superRounds : meta.mode === 'liga';
+}
+
+export function isSuperRound(meta, roundNumber) {
+  return superRoundsEnabled(meta) && roundNumber > 0 && roundNumber % SUPER_ROUND_EVERY === 0;
+}
+
 // Las reglas de Firebase no dejan borrar `usedSongIds`; al reiniciar se guarda esta marca.
 export const USED_SONGS_RESET_KEY = '_reset';
 
 // Estado de una ronda tal como se guarda en Firebase. Sin canción es la ronda vacía del lobby.
-export function buildRound({ roundNumber = 0, song = null } = {}) {
+export function buildRound({ roundNumber = 0, song = null, superRound = false } = {}) {
   return {
     roundNumber,
+    superRound: Boolean(superRound),
     phase: song ? 'round_ready' : 'lobby',
     songId: song?.id || '',
     songUrl: (song?.url || '').trim(),
@@ -32,12 +46,12 @@ export function uid(prefix = 'id') {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
 }
 
-export function calculatePoints(guessYear, correctYear) {
+export function calculatePoints(guessYear, correctYear, superRound = false) {
   const guess = Number(guessYear);
   const correct = Number(correctYear);
   if (!Number.isFinite(guess) || !Number.isFinite(correct)) return 0;
   const diff = Math.abs(guess - correct);
-  if (diff === 0) return 3;
+  if (diff === 0) return superRound ? SUPER_ROUND_POINTS : 3;
   if (diff === 1) return 2;
   if (diff === 2 || diff === 3) return 1;
   return 0;

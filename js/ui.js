@@ -1,6 +1,6 @@
 import { GENRE_META } from './songs-data.js';
 import { escapeHtml, chipButton, segmentButton } from './dom.js';
-import { MODES, statusLabel, sortPlayers, roomShareUrl } from './utils.js';
+import { MODES, SUPER_ROUND_EVERY, SUPER_ROUND_POINTS, superRoundsEnabled, statusLabel, sortPlayers, roomShareUrl } from './utils.js';
 
 export function showToast(message) {
   const toast = document.getElementById('toast');
@@ -88,7 +88,7 @@ export function renderLobby({ room, currentPlayerId, isModerator }) {
         <div class="room-head-main">
           <span class="eyebrow">sala</span>
           <strong class="room-code-value">${escapeHtml(meta.roomCode || '----')}</strong>
-          <p class="muted-text">${escapeHtml(MODES[meta.mode]?.label || 'Bala')} · gana quien llegue a ${String(meta.targetScore || '-')} puntos</p>
+          <p class="muted-text">${escapeHtml(MODES[meta.mode]?.label || 'Bala')} · gana quien llegue a ${String(meta.targetScore || '-')} puntos${superRoundsEnabled(meta) ? ` · super ronda cada ${SUPER_ROUND_EVERY}` : ''}</p>
           <div class="share-buttons">
             <button class="btn secondary small" id="btn-share-room">Invitar</button>
             <button class="btn secondary small" id="btn-copy-link">Copiar link</button>
@@ -117,6 +117,7 @@ export function renderLobby({ room, currentPlayerId, isModerator }) {
     <section class="card">
       <span class="eyebrow">tipo de partida</span>
       <div class="segmented top-gap-sm" id="lobby-mode-picker"></div>
+      <button class="chip top-gap-sm${superRoundsEnabled(meta) ? ' active' : ''}" id="btn-toggle-super" aria-pressed="${superRoundsEnabled(meta)}">⭐ Super ronda cada ${SUPER_ROUND_EVERY} (acertar vale ${SUPER_ROUND_POINTS}): ${superRoundsEnabled(meta) ? 'sí' : 'no'}</button>
       <div class="chip-wrap lobby-genres-display top-gap-sm">${genreChips}</div>
       <div class="button-grid top-gap-sm">
         <button class="btn secondary small" id="btn-go-config">⚙️ Listas y canciones</button>
@@ -177,10 +178,11 @@ export function renderGame({ room, currentPlayerId, isModerator, remainingSecond
       <span>Meta ${String(meta.targetScore || '-')} pts</span>
       ${meta.isTieBreak ? '<span class="tie-tag">Desempate</span>' : ''}
     </div>
+    ${round.superRound && status !== 'match_finished' ? `<div class="super-banner" id="super-banner">⭐ SUPER RONDA ⭐<span>Acertar el año exacto vale ${SUPER_ROUND_POINTS} puntos</span></div>` : ''}
 
     <div id="winner-slot"></div>
 
-    <section class="card round-card${revealed ? ' is-revealed' : ''}">
+    <section class="card round-card${revealed ? ' is-revealed' : ''}${round.superRound ? ' is-super' : ''}">
       ${revealed ? revealBlock(round, currentPlayerId, Boolean(me)) : `
         <div class="round-top">
           <div class="timer-ring"><span id="timer-display">${remainingSeconds}</span></div>
@@ -206,6 +208,8 @@ export function renderGame({ room, currentPlayerId, isModerator, remainingSecond
 
     ${playersCard(sortedPlayers)}
 
+    <section id="adjust-slot"></section>
+
     ${isModerator ? '' : '<div class="game-foot"><button class="link-btn" id="btn-back-lobby">Ver la sala y el código para invitar</button></div>'}
   `;
 
@@ -213,7 +217,10 @@ export function renderGame({ room, currentPlayerId, isModerator, remainingSecond
 
   renderPlayersList(view.querySelector('#players-list'), sortedPlayers, currentPlayerId, round, false, status);
 
-  if (isModerator) renderModeratorPanel(view.querySelector('#moderator-panel-slot'), { room });
+  if (isModerator) {
+    renderModeratorPanel(view.querySelector('#moderator-panel-slot'), { room });
+    renderAdjustments(view.querySelector('#adjust-slot'), { room });
+  }
 
   if (status === 'match_finished') {
     const winner = sortedPlayers[0];
@@ -238,7 +245,7 @@ function revealBlock(round, currentPlayerId, isPlayer) {
     </div>`;
   return `
     <div class="reveal-box" id="round-reveal-box">
-      <span class="eyebrow gold">la respuesta era</span>
+      <span class="eyebrow gold">${round.superRound ? '⭐ super ronda · ' : ''}la respuesta era</span>
       <div class="song-year">${escapeHtml(String(round.correctYear ?? ''))}</div>
       <div class="song-title">${escapeHtml(round.songTitle)}</div>
       ${mine}
@@ -287,18 +294,6 @@ function renderModeratorPanel(container, { room }) {
     const b = buttons[id];
     return `<button class="btn ${b.cls} ${extra}" id="${id}"${b.disabled ? ' disabled' : ''}>${b.text}</button>`;
   };
-  const results = round.results || {};
-  const players = room.players || {};
-  const adjustRows = Object.entries(results).map(([playerId, result]) => `
-    <div class="adjust-row">
-      <span class="adjust-name">${escapeHtml(players[playerId]?.name || 'Jugador')}</span>
-      <span class="helper-line">${signed(result.finalPoints || 0)}</span>
-      <div class="adjust-controls">
-        <button class="adjust-btn" data-adjust-player="${escapeHtml(playerId)}" data-delta="-1">-1</button>
-        <button class="adjust-btn" data-adjust-player="${escapeHtml(playerId)}" data-delta="1">+1</button>
-      </div>
-    </div>`).join('');
-
   container.innerHTML = `
     <section class="card moderator-card compact-mod">
       <span class="eyebrow neon">moderador</span>
@@ -308,12 +303,31 @@ function renderModeratorPanel(container, { room }) {
         <div class="button-grid top-gap-sm">
           ${Object.keys(buttons).filter((id) => !primary.includes(id)).map((id) => button(id, 'small')).join('')}
         </div>
-        <div class="eyebrow top-gap">corregir puntos de la ronda</div>
-        <div id="adjustments-list">${adjustRows || '<div class="helper-line">Aparecen después de revelar.</div>'}</div>
       </details>
     </section>
   `;
   container.querySelector('#mod-more').addEventListener('toggle', (event) => { modMoreOpen = event.target.open; });
+}
+
+// Corrección manual de los puntos de la ronda: al final de la pantalla, debajo de la clasificación.
+function renderAdjustments(container, { room }) {
+  const results = room.currentRound?.results || {};
+  const players = room.players || {};
+  const rows = Object.entries(results).map(([playerId, result]) => `
+    <div class="adjust-row">
+      <span class="adjust-name">${escapeHtml(players[playerId]?.name || 'Jugador')}</span>
+      <span class="helper-line">${signed(result.finalPoints || 0)}</span>
+      <div class="adjust-controls">
+        <button class="adjust-btn" data-adjust-player="${escapeHtml(playerId)}" data-delta="-1">-1</button>
+        <button class="adjust-btn" data-adjust-player="${escapeHtml(playerId)}" data-delta="1">+1</button>
+      </div>
+    </div>`).join('');
+  if (!rows) return;
+  container.innerHTML = `
+    <section class="card adjust-card">
+      <span class="eyebrow neon">moderador · corregir puntos de la ronda</span>
+      <div id="adjustments-list">${rows}</div>
+    </section>`;
 }
 
 /* ── AYUDAS COMUNES ── */
