@@ -8,8 +8,6 @@ const API_TIMEOUT_MS = 8000;
 const YT_PLAYING = 1;
 const YT_PAUSED = 2;
 const YT_ENDED = 0;
-// Los videoclips tardan en llegar al estribillo: la canción empieza ya avanzada.
-const SONG_START_SECONDS = 40;
 
 let apiPromise = null;
 let player = null;
@@ -81,7 +79,7 @@ function cueWanted() {
   if (!playerReady || !wantedVideoId || wantedVideoId === loadedVideoId) return;
   loadedVideoId = wantedVideoId;
   setStatus('ready');
-  player.cueVideoById({ videoId: wantedVideoId, startSeconds: SONG_START_SECONDS });
+  player.cueVideoById(wantedVideoId);
 }
 
 // Prepara la canción en el reproductor (sin sonar todavía).
