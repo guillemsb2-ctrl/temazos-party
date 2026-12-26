@@ -1,5 +1,5 @@
 import { db, ref, update, get, serverNow } from './firebase-client.js';
-import { ROOM_TIMER_SECONDS, MODES, buildRound, calculatePoints, sortPlayers } from './utils.js';
+import { ROOM_TIMER_SECONDS, MODES, buildRound, calculatePoints, sortPlayers, isSuperRound } from './utils.js';
 import { getSongsByGenres } from './songs-data.js';
 
 function pickUnusedSong(room) {
@@ -34,7 +34,7 @@ async function loadRound(roomCode, room, roundNumber) {
   const song = pickUnusedSong(room);
   await update(ref(db), {
     [`rooms/${roomCode}/meta/status`]: 'round_ready',
-    [`rooms/${roomCode}/currentRound`]: buildRound({ roundNumber, song }),
+    [`rooms/${roomCode}/currentRound`]: buildRound({ roundNumber, song, superRound: isSuperRound(room?.meta, roundNumber) }),
     [`rooms/${roomCode}/usedSongIds/${song.id}`]: true,
   });
 }
@@ -48,10 +48,13 @@ export async function startMatch(roomCode) {
   await loadRound(roomCode, room, 1);
 }
 
-// "Nueva ronda": cambia de canción aunque la ronda actual no se haya revelado.
+// "Cambiar canción": pone otra canción. Si la ronda actual no se ha revelado, es la misma ronda
+// con otra canción (no cuenta como ronda nueva, para no descolocar las super rondas).
 export async function createNextRound(roomCode) {
   const room = await readRoom(roomCode);
-  await loadRound(roomCode, room, nextRoundNumber(room));
+  const current = Number(room?.currentRound?.roundNumber || 0);
+  const sameRound = current > 0 && room?.meta?.status !== 'round_revealed';
+  await loadRound(roomCode, room, sameRound ? current : nextRoundNumber(room));
 }
 
 // "Siguiente": solo avanza desde una ronda revelada, para que un doble toque no se salte una canción.
@@ -105,7 +108,7 @@ function buildRoundResults(room) {
   const results = {};
   Object.keys(players).forEach((playerId) => {
     const answer = answers[playerId];
-    const autoPoints = calculatePoints(answer?.guessYear, correctYear);
+    const autoPoints = calculatePoints(answer?.guessYear, correctYear, room?.currentRound?.superRound);
     results[playerId] = {
       guessYear: answer?.guessYear ?? null,
       autoPoints,

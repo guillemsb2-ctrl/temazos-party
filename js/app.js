@@ -2,14 +2,14 @@ import { ensureAnonymousAuth, refreshAuth, isPermissionDenied, serverNow, onReco
 import { renderHome, renderMyRooms, renderLobby, renderGame, patchKeeping, showToast, setAuthPill } from './ui.js';
 import { renderConfigView } from './config-view.js';
 import { GENRE_META } from './songs-data.js';
-import { MODES, ROOM_TIMER_SECONDS, safeUpperRoom, readStorage, writeStorage, roomShareUrl, clamp, friendlyError } from './utils.js';
+import { MODES, ROOM_TIMER_SECONDS, superRoundsEnabled, safeUpperRoom, readStorage, writeStorage, roomShareUrl, clamp, friendlyError } from './utils.js';
 import { createRoom, joinRoom, fetchRoom, subscribeRoom, markPresence, cancelPresence, leaveRoom, updateRoomSettings, resetScores, destroyRoom, removePlayer, renamePlayer } from './room-service.js';
 import { startMatch, createNextRound, startTimer, submitGuess, revealRound, nextRoundStep, adjustRoundPoints, forceTimeUp } from './game-service.js';
 import { renderPlaylistEditor } from './playlist-editor.js';
 import { syncPlaylistsToRoom } from './playlist-sync.js';
 import { renderPromptBuilder } from './prompt-builder.js';
 import { searchQueryFromUrl, cachedVideoId, findVideoId, searchFailure, getYoutubeKey, setYoutubeKey } from './youtube-search.js';
-import { videoIdFromUrl, showSong, showLinkOnly, hideSong, playSong, toggleSong, canPlayHere, songPlayerStatus, onSongPlayerChange } from './youtube-player.js';
+import { videoIdFromUrl, showSong, showLinkOnly, hideSong, seekSong, playSong, toggleSong, canPlayHere, songPlayerStatus, onSongPlayerChange } from './youtube-player.js';
 
 const state = {
   authUser: null,
@@ -332,7 +332,6 @@ async function handleCloseRoom() {
 function showLobbyView() {
   if (!state.room) return;
   state.renderedPhase = currentPhaseKey();
-  hideSong();
   renderView('lobby', () => {
     document.getElementById('phase-pill').textContent = 'LOBBY';
     renderLobby({
@@ -342,6 +341,8 @@ function showLobbyView() {
     });
     bindLobbyEvents();
   });
+  // La música sigue sonando al mirar la sala o la configuración en mitad de una ronda.
+  syncSongDock();
 }
 
 function bindLobbyEvents() {
@@ -359,6 +360,12 @@ function bindLobbyEvents() {
       showToast('Modo cambiado');
     }));
   });
+
+  document.getElementById('btn-toggle-super')?.addEventListener('click', async () => runSafe(async () => {
+    const enable = !superRoundsEnabled(state.room?.meta);
+    await updateRoomSettings(state.roomCode, { superRounds: enable });
+    showToast(enable ? 'Super rondas activadas' : 'Super rondas quitadas');
+  }));
 
   document.getElementById('btn-resume-match')?.addEventListener('click', () => {
     state.lobbyPinnedPhase = null;
@@ -392,7 +399,6 @@ function bindLobbyEvents() {
 /* ── VIEW: CONFIG ── */
 
 function showConfigView() {
-  hideSong();
   renderView('config', paintConfigView);
 }
 
@@ -422,8 +428,11 @@ function paintConfigView() {
 
 function showGameView() {
   if (!state.room) return;
+  const phaseChanged = state.currentView === 'game' && state.renderedPhase !== currentPhaseKey();
   state.renderedPhase = currentPhaseKey();
   renderView('game', paintGameView);
+  // Al cambiar de fase (canción nueva, revelación, final) lo importante está arriba del todo.
+  if (phaseChanged && !isTypingGuess() && window.scrollY !== 0) window.scrollTo(0, 0);
   syncSongDock();
   watchTimer(state.room);
   lockAnswerIfTimeUp();
@@ -709,8 +718,8 @@ function roomFingerprint(room, playerId) {
   const players = room?.players || {};
   return JSON.stringify({
     s: meta.status, mo: meta.moderatorId, m: meta.mode, t: meta.targetScore, tb: meta.isTieBreak,
-    cl: meta.closed, ag: meta.activeGenres,
-    rn: round.roundNumber, ph: round.phase, si: round.songId,
+    cl: meta.closed, ag: meta.activeGenres, su: meta.superRounds,
+    rn: round.roundNumber, sr: round.superRound, ph: round.phase, si: round.songId,
     st: round.songTitle, cy: round.correctYear,
     tr: round.timer?.running, te: round.timer?.endsAt,
     ma: round.answers?.[playerId], ak: Object.keys(round.answers || {}), rs: round.results,
@@ -803,6 +812,8 @@ const SONG_STATUS_TEXT = {
 
 function bindSongDock() {
   document.getElementById('btn-dock-toggle')?.addEventListener('click', () => toggleSong());
+  document.getElementById('btn-dock-back')?.addEventListener('click', () => seekSong(-15));
+  document.getElementById('btn-dock-forward')?.addEventListener('click', () => seekSong(30));
   document.getElementById('btn-open-song')?.addEventListener('click', () => openSongLink());
   document.getElementById('btn-youtube-key')?.addEventListener('click', askYoutubeKey);
   onSongPlayerChange(paintSongDock);
@@ -823,7 +834,7 @@ function syncSongDock() {
     // Enlace de búsqueda (listas hechas con IA): se busca el vídeo y, si aparece, se carga.
     if (query) {
       findVideoId(query).then((found) => {
-        const stillSameSong = state.currentView === 'game' && state.room?.currentRound?.songUrl === songUrl;
+        const stillSameSong = Boolean(state.roomCode) && state.room?.currentRound?.songUrl === songUrl;
         if (stillSameSong && found) syncSongDock();
         else if (stillSameSong) paintSongDock();
       });
@@ -846,7 +857,7 @@ function askYoutubeKey() {
   if (key === null) return;
   setYoutubeKey(key);
   showToast(key.trim() ? 'Clave guardada' : 'Clave borrada');
-  if (state.currentView === 'game') syncSongDock();
+  if (state.roomCode) syncSongDock();
 }
 
 function paintSongDock() {
@@ -863,6 +874,7 @@ function paintSongDock() {
   const keyButton = document.getElementById('btn-youtube-key');
   if (keyButton) keyButton.hidden = failure !== 'no-key' && failure !== 'bad-key';
   toggle.hidden = !canPlayHere();
+  document.getElementById('song-dock-seek').hidden = !canPlayHere();
   toggle.textContent = status === 'playing' ? '⏸️ Pausar' : '▶️ Sonar';
   const startButton = document.getElementById('btn-start-timer');
   if (startButton) startButton.textContent = canPlayHere() ? '▶️ Canción y 35s' : '▶️ Iniciar 35s';

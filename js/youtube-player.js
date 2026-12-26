@@ -8,6 +8,8 @@ const API_TIMEOUT_MS = 8000;
 const YT_PLAYING = 1;
 const YT_PAUSED = 2;
 const YT_ENDED = 0;
+// Los videoclips tardan en llegar al estribillo: la canción empieza ya avanzada.
+const SONG_START_SECONDS = 40;
 
 let apiPromise = null;
 let player = null;
@@ -79,7 +81,7 @@ function cueWanted() {
   if (!playerReady || !wantedVideoId || wantedVideoId === loadedVideoId) return;
   loadedVideoId = wantedVideoId;
   setStatus('ready');
-  player.cueVideoById(wantedVideoId);
+  player.cueVideoById({ videoId: wantedVideoId, startSeconds: SONG_START_SECONDS });
 }
 
 // Prepara la canción en el reproductor (sin sonar todavía).
@@ -131,6 +133,18 @@ export function toggleSong() {
   if (status === 'playing') player.pauseVideo();
   else player.playVideo();
   return true;
+}
+
+// Adelanta o retrocede la canción los segundos indicados.
+export function seekSong(deltaSeconds) {
+  if (!canPlayHere()) return false;
+  try {
+    const now = Number(player.getCurrentTime()) || 0;
+    player.seekTo(Math.max(0, now + deltaSeconds), true);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // La canción no es un vídeo de YouTube (por ejemplo, un enlace de búsqueda o de otra web):
